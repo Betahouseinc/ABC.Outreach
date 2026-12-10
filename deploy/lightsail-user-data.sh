@@ -31,7 +31,7 @@ tar -xJf "node-${NODE_VERSION}-linux-x64.tar.xz" -C /usr/local --strip-component
 # App user, code and an empty, private env file.
 id exomail >/dev/null 2>&1 || useradd --system --home /opt/exomail --shell /usr/sbin/nologin exomail
 mkdir -p /opt/exomail
-[ -d /opt/exomail/app ] || git clone --branch production-ready "$REPO" /opt/exomail/app
+[ -d /opt/exomail/app ] || git clone --branch main "$REPO" /opt/exomail/app
 touch /opt/exomail/.env && chmod 600 /opt/exomail/.env
 chown -R exomail:exomail /opt/exomail
 
@@ -59,9 +59,14 @@ EOF
 
 cat > /usr/local/bin/exomail-redeploy <<'EOF'
 #!/bin/bash
-# Pull a branch (default: production-ready), install and restart. Usage: sudo exomail-redeploy [branch]
+# Pull a branch (default: main), install and restart. Usage: sudo exomail-redeploy [branch]
+# production-ready is a stale October branch: deploying it would roll the server back, so it is refused.
 set -euo pipefail
-BRANCH="${1:-production-ready}"
+BRANCH="${1:-main}"
+if [ "$BRANCH" = "production-ready" ]; then
+  echo "Refusing to deploy production-ready: it is months behind main. Use: sudo exomail-redeploy main" >&2
+  exit 1
+fi
 cd /opt/exomail/app
 sudo -u exomail git fetch --quiet origin
 sudo -u exomail git checkout --quiet "$BRANCH"

@@ -29,19 +29,6 @@ router.post('/:id/send', async (req, res) => {
   }
 });
 
-// Pause: the send loop stops before its next email. Resume with POST /send.
-router.post('/:id/pause', async (req, res) => {
-  try {
-    const who = (req.user && req.user.email) || 'a team member';
-    const c = await store.pauseCampaign(req.orgId, req.params.id, `Paused by ${who}.`);
-    if (!c) return res.status(400).json({ error: 'Only a sending or waiting campaign can be paused' });
-    await store.refreshCounts(c.id, req.orgId).catch(() => {});
-    res.json({ status: c.status });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 // Cancel: stops for good. Recipients not yet sent are marked cancelled; nothing more goes out for this campaign.
 router.post('/:id/cancel', async (req, res) => {
   try {
@@ -49,6 +36,17 @@ router.post('/:id/cancel', async (req, res) => {
     if (!c) return res.status(400).json({ error: 'Only a sending, waiting or paused campaign can be cancelled' });
     await store.refreshCounts(c.id, req.orgId).catch(() => {});
     res.json({ status: c.status });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Pause a sending or waiting campaign. It stops before its next email; Resume (POST /send) sends only what is left.
+router.post('/:id/pause', async (req, res) => {
+  try {
+    const out = await sender.pauseCampaign(req.orgId, req.params.id);
+    if (out.status !== 200) return res.status(out.status).json({ error: out.error });
+    res.json({ message: 'Paused' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

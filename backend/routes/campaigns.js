@@ -127,6 +127,8 @@ router.post('/:id/upload-recipients', upload.single('file'), async (req, res) =>
     const rows = plan.add.map(r => ({ id: uuidv4(), campaign_id: campaignId, org_id: req.orgId, email: r.email, name: r.name, fields: r.fields }));
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await db.from('recipients').insert(rows.slice(i, i + 500));
+      // 23505: unique (campaign, email), from migration 010. Two uploads to one campaign at once.
+      if (error && error.code === '23505') return res.status(409).json({ error: 'Some of these addresses were added by another upload at the same time. Upload the file again: addresses already in the campaign are skipped.' });
       if (error) return res.status(500).json({ error: error.message });
     }
 
@@ -137,7 +139,7 @@ router.post('/:id/upload-recipients', upload.single('file'), async (req, res) =>
     res.json({
       added: rows.length,
       total: count,
-      skipped: { invalid: parsed.invalid, duplicates }, // kept for older clients
+      skipped: { invalid: parsed.invalid, duplicates, suppressed: plan.counts.suppressed }, // kept for older clients
       summary: {
         imported: rows.length,
         duplicates,

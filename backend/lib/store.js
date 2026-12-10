@@ -32,6 +32,13 @@ module.exports = {
     return rows && rows[0] ? rows[0] : null;
   },
 
+  // At startup no send loop is running yet, so any campaign still marked "sending" lost its loop in a restart.
+  // Pausing it lets the owner resume: only recipients still pending are sent.
+  async pauseInterruptedSends(message) {
+    return check(await db.from('campaigns').update({ status: 'paused', last_error: message })
+      .eq('status', 'sending').select('id')) || [];
+  },
+
   async updateCampaign(id, patch) {
     check(await db.from('campaigns').update(patch).eq('id', id));
   },
@@ -69,11 +76,6 @@ module.exports = {
   // Campaigns whose daily limit has reset, or whose retries / follow-ups are due.
   async campaignsDue(nowIso) {
     return check(await db.from('campaigns').select('*').eq('status', 'waiting').lte('next_send_at', nowIso).limit(50)) || [];
-  },
-
-  // At start-up: a campaign still "sending" lost its loop when the server stopped. Pause it for a person to resume.
-  async recoverInterrupted(message) {
-    return check(await db.from('campaigns').update({ status: 'paused', last_error: message }).eq('status', 'sending').select('id')) || [];
   },
 
   // Real (non-test) sends of this campaign strictly after sinceIso, and the time of the oldest one.

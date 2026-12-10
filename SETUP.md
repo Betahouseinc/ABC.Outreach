@@ -12,8 +12,8 @@ with bounce/complaint handling over SNS, a suppression list, one-click unsubscri
 
 ## 1. Database
 
-Run the migrations in order in Supabase → SQL Editor (each is idempotent): `005` … `010`.
-`010_cold_email_safety.sql` adds throttling, pause/cancel, soft-bounce retries and follow-up steps; the backend
+Run the migrations in order in Supabase → SQL Editor (each is idempotent): `005` … `011`.
+`011_cold_email_safety.sql` adds throttling, pause/cancel, soft-bounce retries and follow-up steps; the backend
 from this version needs it. Then check RLS (every row must be `true`):
 
 ```sql
@@ -95,13 +95,15 @@ Settings live in `/opt/exomail/.env` (owner `exomail`, mode 600): `SUPABASE_URL`
 `APP_SECRET` (set once, never change — it signs unsubscribe links), `BASE_URL=https://exomail.exommerce.online`,
 `FRONTEND_URL` (Vercel URL(s), comma-separated, no trailing slash), `ADMIN_EMAILS`, `EMAIL_PROVIDER=ses`,
 `AWS_REGION=ap-southeast-2`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (IAM user `exomail-sender`),
-`SES_CONFIGURATION_SET=exomail-default`, `SNS_TOPIC_ARN`, `DEFAULT_BUSINESS_ADDRESS`,
+`SES_CONFIGURATION_SET=exomail-default`, `SNS_TOPIC_ARN`, `DEFAULT_BUSINESS_ADDRESS` (house companies only: customer
+companies must set their own address in Settings), `HOUSE_ORG_IDS` (our own company ids, comma-separated; empty = every company is house),
 `EMAIL_DRY_RUN=true` (until testing is done), `SEND_RATE_PER_SEC=1` (sandbox; raise to ≤ SES max send rate after approval).
 After editing it: `sudo systemctl restart exomail`.
 
 ```bash
 ssh -i ~/.ssh/exomail_lightsail ubuntu@exomail.exommerce.online
-sudo exomail-redeploy                    # pull production-ready (or: sudo exomail-redeploy main), npm ci, restart
+sudo exomail-redeploy                    # pull main, npm ci, restart (the stale production-ready branch is refused)
+sudo -u exomail git -C /opt/exomail/app log -1 --oneline   # deployed commit; run git as the repo's owner
 journalctl -u exomail -f                 # logs
 curl https://exomail.exommerce.online/health
 aws sns subscribe --topic-arn "$TOPIC" --protocol https --notification-endpoint https://exomail.exommerce.online/webhooks/ses
@@ -135,7 +137,8 @@ See `docs/DELIVERABILITY.md` for DNS (SPF, DKIM, DMARC), the sending-domain reco
   and pauses the campaign if one fails). Suppressed addresses are skipped at import and again before every send.
 * **Pause / Resume / Cancel** at any time: the send loop re-reads the campaign before every email. Throttling errors
   are retried; quota / credential / paused-account errors **pause** the campaign (Resume sends only what's left).
-  A server restart pauses any campaign that was mid-send.
+  Resume is refused for a moment while a paused loop finishes the email it is on. A server restart pauses any
+  campaign that was mid-send. Only house companies may fall back to `DEFAULT_BUSINESS_ADDRESS`.
 * **Bounces and complaints** (SES → SNS → `/webhooks/ses`): hard bounces and complaints are suppressed at once; a soft
   bounce is retried after 6 h and 24 h, and suppressed on the third.
 * **Sequences:** Email 1 is the campaign (day 0); Email 2–5 have a delay in days after Email 1 (defaults: day 3, 7).

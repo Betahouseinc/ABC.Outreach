@@ -1,5 +1,5 @@
--- 010: cold-email safety.
--- Run in Supabase → SQL Editor after 009. Idempotent: safe to run more than once.
+-- 011: cold-email safety.
+-- Run in Supabase → SQL Editor after 010. Idempotent: safe to run more than once.
 --
 -- * Per-campaign throttling: daily limit (default 50), per-minute limit, random gap between sends
 -- * "Why you're getting this" footer line, UTM tagging, campaign slug

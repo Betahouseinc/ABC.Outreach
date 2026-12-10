@@ -39,7 +39,7 @@ function fakeStore({ org = { id: 'org1', name: 'Acme', business_address: '1 Main
       return { ...c };
     },
     async campaignsDue(nowIso) { return Object.values(s.campaigns).filter(c => c.status === 'waiting' && c.next_send_at && c.next_send_at <= nowIso).map(c => ({ org_id: org.id, ...c })); },
-    async recoverInterrupted(message) {
+    async pauseInterruptedSends(message) {
       const hit = Object.values(s.campaigns).filter(c => c.status === 'sending');
       hit.forEach(c => Object.assign(c, { status: 'paused', last_error: message }));
       return hit.map(c => ({ id: c.id }));

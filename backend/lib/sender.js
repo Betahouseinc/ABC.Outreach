@@ -16,6 +16,10 @@ const DAY_MS = 86_400_000;
 // so on day 2+ sending keeps the same pace as day 1 rather than one email per scheduler tick.
 const MAX_INLINE_WAIT_MS = 10 * 60_000;
 
+// campaigns.last_error for a pause that isn't an error. The frontend shows these as information, not a failure.
+const PAUSED_BY_USER = 'Paused by a team member.';
+const PAUSED_BY_RESTART = 'Paused because the server restarted while sending.';
+
 // The campaign as it should render for one step: Email 1 is the campaign; later steps swap in their subject / body.
 function contentFor(campaign, stepNo, stepsByNo) {
   if (stepNo <= 1) return campaign;
@@ -42,11 +46,13 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     const errors = [];
     const warnings = [];
     const org = await store.getOrg(orgId);
-    const businessAddress = (org.business_address || config.defaultBusinessAddress || '').trim();
-    if (!businessAddress) errors.push('Add your business postal address in Settings. It goes in every email footer.');
-
     // Customer companies send through their own SES account (never ours), at no more than its rate limit.
     const acct = accounts ? await accounts.sendingStatus(orgId) : { house: true };
+
+    // Every email must carry the sender's own postal address. Only our own (house) companies may fall back to
+    // the server default, which is our address: a customer's email must never show it.
+    const businessAddress = (org.business_address || (acct.house ? config.defaultBusinessAddress : '') || '').trim();
+    if (!businessAddress) errors.push('Add your business postal address in Settings. It goes in every email footer.');
     if (acct.error) errors.push(acct.error);
     if (acct.sandbox) warnings.push('Your Amazon SES account is in the sandbox, so it can only send to addresses verified in SES. Request production access in the SES console.');
     const rate = Math.min(config.sendRatePerSec, acct.maxSendRate || Infinity);
@@ -163,10 +169,21 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     return { paused: true, error: message };
   }
 
+  // Send loops running in this process, by campaign id (the server runs as one instance, SETUP.md).
+  // inFlight is true from the last ownership check until the recipient row is updated: while it is, the recipient
+  // still looks pending in the database, so Resume must wait or it could send a second copy.
+  const running = new Map();
+
   // The paced loop. Runs in the background after the API has already answered.
   async function runCampaign(orgId, campaign, { org, businessAddress, rate = config.sendRatePerSec, token = campaign.run_token || null }) {
     const t = throttleOf(campaign, rate);
+    const run = { inFlight: false };
+    running.set(campaign.id, run);
     const finish = patch => store.updateCampaignIf(campaign.id, token, patch);
+    const stopped = async () => {
+      await store.refreshCounts(campaign.id, orgId).catch(() => {});
+      return { stopped: true };
+    };
     const owns = async () => {
       const st = await store.getCampaignState(campaign.id);
       return !!st && st.status === 'sending' && (st.run_token || null) === token;
@@ -179,7 +196,7 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
       let { count: sentToday, oldest } = await store.sendsSince(campaign.id, new Date(now() - DAY_MS).toISOString());
 
       for (;;) {
-        if (!(await owns())) return { stopped: true };
+        if (!(await owns())) return await stopped();
         const batch = (await store.dueRecipients(campaign.id, orgId, approved, BATCH_SIZE, new Date(now())))
           .filter(r => !seen.has(`${r.id}:${r.sendStep}`));
         if (!batch.length) break;
@@ -205,7 +222,8 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
             return { waiting: true, nextSendAt: at };
           }
           // Checked before every send, so Pause / Cancel take effect at once.
-          if (!(await owns())) return { stopped: true };
+          run.inFlight = true;
+          if (!(await owns())) { run.inFlight = false; return await stopped(); }
 
           const started = now();
           try {
@@ -222,6 +240,8 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
             const kind = mailer.classifyError(err);
             if (kind !== 'recipient') return await pause(campaign, orgId, token, `${err.name || 'Error'}: ${err.message}`);
             await store.updateRecipient(r.id, { status: 'failed', error_msg: err.message, next_attempt_at: null });
+          } finally {
+            run.inFlight = false;
           }
           const wait = nextGap(t, random) - (now() - started);
           if (wait > 0) await sleep(wait);
@@ -238,7 +258,20 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
       return { done: true };
     } catch (err) {
       return pause(campaign, orgId, token, `Unexpected error: ${err.message}`);
+    } finally {
+      if (running.get(campaign.id) === run) running.delete(campaign.id);
     }
+  }
+
+  // A paused loop may still be finishing the email it is on; never start a second loop until it has.
+  const stillStopping = campaignId => !!(running.get(campaignId) || {}).inFlight;
+
+  // Called by POST /pause: a sending or waiting campaign stops before its next email.
+  async function pauseCampaign(orgId, campaignId, message = PAUSED_BY_USER) {
+    const paused = await store.pauseCampaign(orgId, campaignId, message);
+    if (!paused) return { status: 409, error: 'This campaign is not sending.' };
+    await store.refreshCounts(campaignId, orgId).catch(() => {});
+    return { status: 200 };
   }
 
   // Claims the campaign (moving it from one of fromStatuses to "sending") and starts the loop in the background.
@@ -259,6 +292,7 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     const { pending } = await store.countSuppressedPending(campaign.id, orgId);
     const approved = pf.steps.filter(s => s.approved_at);
     if (!pending && !(await store.nextDueAt(campaign.id, orgId, approved, new Date(now())))) return { status: 400, error: 'Nothing left to send' };
+    if (stillStopping(campaign.id)) return { status: 409, error: 'This campaign is still stopping. Try again in a few seconds.' };
     const started = await claimAndStart(orgId, campaign, pf, ['draft', 'paused']);
     if (!started) return { status: 409, error: 'Campaign is already sending' };
     return { status: 200, pending, done: started.done };
@@ -272,11 +306,12 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
       await store.pauseCampaign(orgId, campaign.id, `Paused before continuing: ${pf.errors.join(' ')}`);
       return { paused: true, errors: pf.errors };
     }
+    if (stillStopping(campaign.id)) return { skipped: 'still stopping' };
     const started = await claimAndStart(orgId, campaign, pf, ['waiting']);
     return started || { skipped: 'already claimed' };
   }
 
-  return { preflight, testRun, sendTest, runCampaign, startCampaign, continueCampaign };
+  return { preflight, testRun, sendTest, runCampaign, startCampaign, continueCampaign, pauseCampaign };
 }
 
-module.exports = { createSender, domainOf, domainAllowed, contentFor };
+module.exports = { createSender, domainOf, domainAllowed, contentFor, PAUSED_BY_USER, PAUSED_BY_RESTART };

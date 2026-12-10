@@ -47,7 +47,8 @@ app.use('/api', api);
 if (require.main === module) {
   // HOST=127.0.0.1 on the server so only Caddy can reach the app port.
   app.listen(config.port, process.env.HOST || undefined, () => console.log(`exo-mail backend running on http://localhost:${config.port} (provider: ${config.provider}, dry run: ${config.dryRun})`));
-  // Continues campaigns waiting on their daily limit, soft-bounce retries or approved follow-ups.
+  // Pauses campaigns a restart left on "sending", then continues campaigns waiting on their daily limit,
+  // soft-bounce retries or approved follow-ups.
   require('./lib/scheduler').createScheduler({ store: require('./lib/store'), sender: sendRoutes.sender, config }).start();
 }
 

@@ -3,14 +3,14 @@
 // Send / Resume or approved a step, and a person can Pause or Cancel it at any time.
 // Runs inside the single backend process (see SETUP.md: one instance only).
 
-const RESTART_MESSAGE = 'The server restarted while this campaign was sending. Click Resume sending to carry on; recipients already sent won\'t get a second copy.';
+const { PAUSED_BY_RESTART } = require('./sender');
 
 function createScheduler({ store, sender, config, intervalMs = 60_000, log = console, now = () => new Date() }) {
   let timer = null;
   let ticking = false;
 
   async function recover() {
-    const rows = await store.recoverInterrupted(RESTART_MESSAGE);
+    const rows = await store.pauseInterruptedSends(PAUSED_BY_RESTART);
     if (rows.length) log.error(`[exo-mail] paused ${rows.length} campaign(s) interrupted by a restart`);
     return rows;
   }
@@ -48,4 +48,4 @@ function createScheduler({ store, sender, config, intervalMs = 60_000, log = con
   return { start, stop, tick, recover };
 }
 
-module.exports = { createScheduler, RESTART_MESSAGE };
+module.exports = { createScheduler };

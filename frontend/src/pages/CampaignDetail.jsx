@@ -10,6 +10,9 @@ import { ImportSummary, ImportOptions, importForm } from '../ImportSummary';
 const STATUS_FILTERS = ['', 'pending', 'sent', 'delivered', 'soft_bounced', 'bounced', 'complained', 'unsubscribed', 'replied', 'suppressed', 'failed', 'cancelled'];
 const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
+// Pauses that aren't errors (backend lib/sender.js: PAUSED_BY_USER, PAUSED_BY_RESTART).
+const isPlannedPause = msg => /^Paused (by a team member|because the server restarted)/.test(msg || '');
+
 function CheckItem({ kind, title, children }) {
   const icon = kind === 'ok' ? 'check' : kind === 'err' ? 'alert' : 'info';
   return (
@@ -44,6 +47,7 @@ export default function CampaignDetail() {
   const [replied, setReplied] = useState('');
   const { session } = useAuth();
   const myEmail = session?.user?.email || '';
+  const [pausing, setPausing] = useState(false);
   const pollRef = useRef();
 
   const load = async () => {
@@ -114,13 +118,6 @@ export default function CampaignDetail() {
     setReport(d);
   };
 
-  const pause = async () => {
-    const r = await api(`/api/campaigns/${id}/pause`, { method: 'POST' });
-    const d = await r.json();
-    setMsg(r.ok ? '✓ Paused. Nothing more goes out until you click Resume sending.' : d.error);
-    load(); loadProgress();
-  };
-
   const cancel = async () => {
     const ok = await confirm({
       title: 'Cancel this campaign?', danger: true, confirmLabel: 'Cancel campaign',
@@ -161,6 +158,22 @@ export default function CampaignDetail() {
     if (!r.ok) { setMsg(d.error); return; }
     setImportResult(d);
     load(); loadProgress(); loadRecipients(1);
+  };
+
+  const pauseCampaign = async () => {
+    const ok = await confirm({
+      title: 'Pause sending?',
+      body: 'Sending stops before the next email. Everyone already sent stays sent, and Resume sending later sends only to the rest.',
+      confirmLabel: 'Pause sending',
+    });
+    if (!ok) return;
+    setPausing(true); setMsg('');
+    const r = await api(`/api/campaigns/${id}/pause`, { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    setPausing(false);
+    if (!r.ok) { setMsg(d.error || 'Could not pause the campaign.'); return; }
+    setMsg('✓ Sending paused.');
+    await loadProgress(); loadRecipients(1);
   };
 
   if (!campaign) return <p style={{ color: 'var(--text2)', padding: 20 }}>Loading…</p>;
@@ -204,14 +217,16 @@ export default function CampaignDetail() {
           </div>
         )}
         {campaign.status === 'sending' && (
-          <div style={{ minWidth: 220 }}>
-            <div style={{ fontSize: 13, color: 'var(--warning)', fontWeight: 600 }}>Sending… {progress}%</div>
-            <div className="progress-bar-wrap"><div className="progress-bar" style={{ width: `${progress}%` }} /></div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+            <div style={{ minWidth: 220 }}>
+              <div style={{ fontSize: 13, color: 'var(--warning)', fontWeight: 600 }}>Sending… {progress}%</div>
+              <div className="progress-bar-wrap"><div className="progress-bar" style={{ width: `${progress}%` }} /></div>
+            </div>
           </div>
         )}
         {canCancel && (
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            {canPause && <button className="btn btn-secondary" onClick={pause}>Pause</button>}
+            {canPause && <button className="btn btn-secondary" onClick={pauseCampaign} disabled={pausing}>{pausing ? 'Pausing…' : 'Pause sending'}</button>}
             <button className="btn btn-danger" onClick={cancel}>Cancel campaign</button>
           </div>
         )}
@@ -227,11 +242,15 @@ export default function CampaignDetail() {
         <div className="alert alert-info" role="status"><strong>Cancelled.</strong> Nothing more will be sent from this campaign.</div>
       )}
 
-      {campaign.status === 'paused' && (
+      {campaign.status === 'paused' && (isPlannedPause(campaign.last_error) ? (
+        <div className="alert alert-info" role="status">
+          <strong>Sending paused.</strong> {campaign.last_error} Click Resume sending to send to the recipients who haven't had it yet. Recipients already sent won't get a second copy.
+        </div>
+      ) : (
         <div className="alert alert-danger" role="alert">
           <strong>Sending paused.</strong> {campaign.last_error || 'Unknown error.'} Fix the problem, then click Resume sending. Recipients already sent won't get a second copy.
         </div>
-      )}
+      ))}
       {msg && <div className={`alert ${msg.startsWith('✓') ? 'alert-success' : 'alert-danger'}`} role="status">{msg}</div>}
 
       {report && (
