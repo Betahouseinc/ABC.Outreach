@@ -7,7 +7,7 @@ const { seedTemplates } = require('../templates');
 // Every route here is scoped to req.orgId (set by orgMiddleware). The backend uses the service key, which
 // bypasses RLS, so these org_id filters are what keep one company out of another's templates.
 
-// Starter templates are seeded per org with fixed "tpl_" ids. They are never changed: editing one saves a copy.
+// Starter templates are seeded per org with "tpl_" ids (see templates.js). They are never changed: editing one saves a copy.
 const isBuiltIn = id => String(id).startsWith('tpl_');
 
 // Campaigns that haven't finished. Saving a template never changes them; POST /:id/apply does, on request.
@@ -39,7 +39,12 @@ async function findTemplate(orgId, id) {
 }
 
 router.get('/', async (req, res) => {
-  await seedTemplates(db, req.orgId);
+  try {
+    await seedTemplates(db, req.orgId);
+  } catch (err) {
+    console.error(`[templates] seeding starters for org ${req.orgId} failed:`, err.message);
+    return res.status(500).json({ error: err.message });
+  }
   const { data, error } = await db.from('templates').select('*').eq('org_id', req.orgId).order('created_at', { ascending: false });
   if (error) return res.status(500).json({ error: error.message });
   res.json(data);
