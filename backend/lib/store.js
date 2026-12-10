@@ -29,6 +29,20 @@ module.exports = {
     return rows && rows[0] ? rows[0] : null;
   },
 
+  // Only a campaign that is sending can be paused. Returns the paused row, or null.
+  async pauseCampaign(orgId, id, message) {
+    const rows = check(await db.from('campaigns').update({ status: 'paused', last_error: message })
+      .eq('id', id).eq('org_id', orgId).eq('status', 'sending').select('id'));
+    return rows && rows[0] ? rows[0] : null;
+  },
+
+  // At startup no send loop is running yet, so any campaign still marked "sending" lost its loop in a restart.
+  // Pausing it lets the owner resume: only recipients still pending are sent.
+  async pauseInterruptedSends(message) {
+    return check(await db.from('campaigns').update({ status: 'paused', last_error: message })
+      .eq('status', 'sending').select('id')) || [];
+  },
+
   async updateCampaign(id, patch) {
     check(await db.from('campaigns').update(patch).eq('id', id));
   },

@@ -91,13 +91,15 @@ Settings live in `/opt/exomail/.env` (owner `exomail`, mode 600): `SUPABASE_URL`
 `APP_SECRET` (set once, never change — it signs unsubscribe links), `BASE_URL=https://exomail.exommerce.online`,
 `FRONTEND_URL` (Vercel URL(s), comma-separated, no trailing slash), `ADMIN_EMAILS`, `EMAIL_PROVIDER=ses`,
 `AWS_REGION=ap-southeast-2`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (IAM user `exomail-sender`),
-`SES_CONFIGURATION_SET=exomail-default`, `SNS_TOPIC_ARN`, `DEFAULT_BUSINESS_ADDRESS`,
+`SES_CONFIGURATION_SET=exomail-default`, `SNS_TOPIC_ARN`, `DEFAULT_BUSINESS_ADDRESS` (house companies only: customer
+companies must set their own address in Settings), `HOUSE_ORG_IDS` (our own company ids, comma-separated; empty = every company is house),
 `EMAIL_DRY_RUN=true` (until testing is done), `SEND_RATE_PER_SEC=1` (sandbox; raise to ≤ SES max send rate after approval).
 After editing it: `sudo systemctl restart exomail`.
 
 ```bash
 ssh -i ~/.ssh/exomail_lightsail ubuntu@exomail.exommerce.online
-sudo exomail-redeploy                    # pull production-ready (or: sudo exomail-redeploy main), npm ci, restart
+sudo exomail-redeploy                    # pull main, npm ci, restart (the stale production-ready branch is refused)
+sudo -u exomail git -C /opt/exomail/app log -1 --oneline   # deployed commit; run git as the repo's owner
 journalctl -u exomail -f                 # logs
 curl https://exomail.exommerce.online/health
 aws sns subscribe --topic-arn "$TOPIC" --protocol https --notification-endpoint https://exomail.exommerce.online/webhooks/ses
@@ -122,6 +124,9 @@ Env: `VITE_API_URL=https://exomail.exommerce.online`, `VITE_SUPABASE_URL`, `VITE
 ## How sending works
 
 * **Send** refuses while `EMAIL_DRY_RUN` is on, and when: no business address, From domain not verified, merge tags with no value, or `APP_SECRET` unset.
+* **Pause** stops a sending campaign within about a second; **Resume** sends only recipients still pending. A campaign that
+  was sending when the server restarted is marked paused at startup, so it is never left stuck on "sending".
+* Uploads skip invalid addresses, duplicates (in the file and already in the campaign) and suppressed addresses.
 * Recipients are processed in id order at `SEND_RATE_PER_SEC`; suppressed addresses are skipped. Throttling is retried;
   quota / credential / paused-account errors **pause** the campaign (Resume sends only what's left).
 * Merge tags: `{{name}}`, `{{first_name}}`, `{{email}}`, `{{unsubscribe_url}}`, `{{year}}`, `{{company_name}}`, `{{business_address}}`, plus any CSV column.

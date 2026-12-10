@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
+import { skippedText } from './CampaignDetail';
 
 const STEPS = ['Details', 'Template', 'Recipients', 'Review'];
 
@@ -171,7 +172,7 @@ export default function NewCampaign() {
             {uploadResult ? (
               <div className="alert alert-success">
                 ✓ {uploadResult.added.toLocaleString()} recipients added — {uploadResult.total.toLocaleString()} total in campaign.
-                {uploadResult.skipped && (uploadResult.skipped.invalid + uploadResult.skipped.duplicates) > 0 && ` ${uploadResult.skipped.invalid + uploadResult.skipped.duplicates} skipped (invalid or duplicate).`}
+                {skippedText(uploadResult.skipped) && ` ${skippedText(uploadResult.skipped).replace(/^, /, '')}.`}
                 <button style={{ marginLeft: 16, background: 'none', border: 'none', color: 'var(--success)', cursor: 'pointer', fontSize: 12, textDecoration: 'underline' }} onClick={() => setUploadResult(null)}>Upload another</button>
               </div>
             ) : (

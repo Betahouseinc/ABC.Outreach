@@ -6,6 +6,21 @@ import EditCampaign from './EditCampaign';
 
 const STATUS_FILTERS = ['', 'pending', 'sent', 'delivered', 'bounced', 'complained', 'unsubscribed', 'suppressed', 'failed'];
 
+// Pauses that aren't errors (backend lib/sender.js: PAUSED_BY_USER, PAUSED_BY_RESTART).
+const isPlannedPause = msg => /^Paused (by a team member|because the server restarted)/.test(msg || '');
+
+// ", 3 skipped (2 invalid, 1 unsubscribed or bounced)" from an upload's skipped counts.
+export function skippedText(s) {
+  if (!s) return '';
+  const parts = [
+    s.invalid && `${s.invalid} invalid`,
+    s.duplicates && `${s.duplicates} duplicate`,
+    s.suppressed && `${s.suppressed} unsubscribed or bounced`,
+  ].filter(Boolean);
+  const n = (s.invalid || 0) + (s.duplicates || 0) + (s.suppressed || 0);
+  return n ? `, ${n} skipped (${parts.join(', ')})` : '';
+}
+
 function CheckItem({ kind, title, children }) {
   const icon = kind === 'ok' ? 'check' : kind === 'err' ? 'alert' : 'info';
   return (
@@ -35,6 +50,7 @@ export default function CampaignDetail() {
   const [testResult, setTestResult] = useState(null);
   const [dialog, confirm] = useConfirm();
   const [editing, setEditing] = useState(false);
+  const [pausing, setPausing] = useState(false);
   const pollRef = useRef();
 
   const load = async () => {
@@ -121,9 +137,24 @@ export default function CampaignDetail() {
     const r = await api(`/api/campaigns/${id}/upload-recipients`, { method: 'POST', body: fd });
     const d = await r.json();
     if (!r.ok) { setMsg(d.error); return; }
-    const skipped = d.skipped ? d.skipped.invalid + d.skipped.duplicates : 0;
-    setMsg(`✓ ${d.added} recipients added (${d.total} total)${skipped ? `, ${skipped} skipped (invalid or duplicate)` : ''}`);
+    setMsg(`✓ ${d.added} recipients added (${d.total} total)${skippedText(d.skipped)}`);
     load(); loadProgress(); loadRecipients(1);
+  };
+
+  const pauseCampaign = async () => {
+    const ok = await confirm({
+      title: 'Pause sending?',
+      body: 'Sending stops before the next email. Everyone already sent stays sent, and Resume sending later sends only to the rest.',
+      confirmLabel: 'Pause sending',
+    });
+    if (!ok) return;
+    setPausing(true); setMsg('');
+    const r = await api(`/api/campaigns/${id}/pause`, { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    setPausing(false);
+    if (!r.ok) { setMsg(d.error || 'Could not pause the campaign.'); return; }
+    setMsg('✓ Sending paused.');
+    await loadProgress(); loadRecipients(1);
   };
 
   if (!campaign) return <p style={{ color: 'var(--text2)', padding: 20 }}>Loading…</p>;
@@ -165,18 +196,25 @@ export default function CampaignDetail() {
           </div>
         )}
         {campaign.status === 'sending' && (
-          <div style={{ minWidth: 220 }}>
-            <div style={{ fontSize: 13, color: 'var(--warning)', fontWeight: 600 }}>Sending… {progress}%</div>
-            <div className="progress-bar-wrap"><div className="progress-bar" style={{ width: `${progress}%` }} /></div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+            <div style={{ minWidth: 220 }}>
+              <div style={{ fontSize: 13, color: 'var(--warning)', fontWeight: 600 }}>Sending… {progress}%</div>
+              <div className="progress-bar-wrap"><div className="progress-bar" style={{ width: `${progress}%` }} /></div>
+            </div>
+            <button className="btn btn-secondary" onClick={pauseCampaign} disabled={pausing}>{pausing ? 'Pausing…' : 'Pause sending'}</button>
           </div>
         )}
       </div>
 
-      {campaign.status === 'paused' && (
+      {campaign.status === 'paused' && (isPlannedPause(campaign.last_error) ? (
+        <div className="alert alert-info" role="status">
+          <strong>Sending paused.</strong> {campaign.last_error} Click Resume sending to send to the recipients who haven't had it yet. Recipients already sent won't get a second copy.
+        </div>
+      ) : (
         <div className="alert alert-danger" role="alert">
           <strong>Sending paused.</strong> {campaign.last_error || 'Unknown error.'} Fix the problem, then click Resume sending. Recipients already sent won't get a second copy.
         </div>
-      )}
+      ))}
       {msg && <div className={`alert ${msg.startsWith('✓') ? 'alert-success' : 'alert-danger'}`} role="status">{msg}</div>}
 
       {report && (
@@ -283,7 +321,7 @@ export default function CampaignDetail() {
                 onDrop={e => { e.preventDefault(); setDrag(false); uploadFile(e.dataTransfer.files[0]); }}
               >
                 <Icon name="upload" size={22} style={{ color: 'var(--text3)' }} />
-                <p>Drop a CSV here or click to choose a file. Duplicates are skipped.</p>
+                <p>Drop a CSV here or click to choose a file. Duplicates and unsubscribed or bounced addresses are skipped.</p>
                 <input type="file" accept=".csv" className="sr-only" onChange={e => { uploadFile(e.target.files[0]); e.target.value = ''; }} />
               </label>
             </section>
