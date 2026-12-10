@@ -19,7 +19,8 @@ router.get('/', async (req, res) => {
   res.json({
     org_name: org.name,
     business_address: org.business_address || '',
-    default_business_address: config.defaultBusinessAddress,
+    // The server default is our own address: only our own (house) companies may use it.
+    default_business_address: house ? config.defaultBusinessAddress : '',
     is_admin: isAdminUser(req.user),
     provider: config.provider,
     dry_run: config.dryRun,

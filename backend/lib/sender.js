@@ -4,6 +4,10 @@ const { renderEmail, missingTags } = require('./render');
 const BATCH_SIZE = 50;
 const MAX_RETRIES = 3;
 
+// campaigns.last_error for a pause that isn't an error. The frontend shows these as information, not a failure.
+const PAUSED_BY_USER = 'Paused by a team member.';
+const PAUSED_BY_RESTART = 'Paused because the server restarted while sending.';
+
 function domainOf(email) {
   return String(email || '').split('@')[1]?.trim().toLowerCase() || '';
 }
@@ -21,11 +25,14 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     const errors = [];
     const warnings = [];
     const org = await store.getOrg(orgId);
-    const businessAddress = (org.business_address || config.defaultBusinessAddress || '').trim();
-    if (!businessAddress) errors.push('Add your business postal address in Settings. It goes in every email footer.');
-
     // Customer companies send through their own SES account (never ours), at no more than its rate limit.
     const acct = accounts ? await accounts.sendingStatus(orgId) : { house: true };
+
+    // Every email must carry the sender's own postal address. Only our own (house) companies may fall back to
+    // the server default, which is our address: a customer's email must never show it.
+    const businessAddress = (org.business_address || (acct.house ? config.defaultBusinessAddress : '') || '').trim();
+    if (!businessAddress) errors.push('Add your business postal address in Settings. It goes in every email footer.');
+
     if (acct.error) errors.push(acct.error);
     if (acct.sandbox) warnings.push('Your Amazon SES account is in the sandbox, so it can only send to addresses verified in SES. Request production access in the SES console.');
     const rate = Math.min(config.sendRatePerSec, acct.maxSendRate || Infinity);
@@ -116,9 +123,15 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     return { paused: true, error: message };
   }
 
+  // Send loops running in this process, by campaign id. The server runs as one instance (SETUP.md), so this is
+  // every loop there is. Pause sets `stop`, which the loop checks before each email.
+  const running = new Map();
+
   // The paced loop. Runs in the background after the API has already answered.
   async function runCampaign(orgId, campaign, { org, businessAddress, rate = config.sendRatePerSec }) {
     const interval = 1000 / rate;
+    const run = { stop: false };
+    running.set(campaign.id, run);
     let afterId = null;
     try {
       for (;;) {
@@ -126,6 +139,11 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
         if (!batch.length) break;
         const suppressed = await store.suppressedSet(orgId, batch.map(r => r.email));
         for (const r of batch) {
+          // Paused: stop before the next email. Everything sent so far is already recorded.
+          if (run.stop) {
+            await store.refreshCounts(campaign.id, orgId).catch(() => {});
+            return { stopped: true };
+          }
           afterId = r.id;
           if (suppressed.has(r.email.toLowerCase())) {
             await store.updateRecipient(r.id, { status: 'suppressed' });
@@ -147,11 +165,23 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
         await store.refreshCounts(campaign.id, orgId);
       }
       await store.refreshCounts(campaign.id, orgId);
+      // Every recipient has been handled, so the campaign is sent even if a pause arrived after the last email.
       await store.updateCampaign(campaign.id, { status: 'sent', sent_at: new Date().toISOString() });
       return { done: true };
     } catch (err) {
       return pause(campaign, orgId, `Unexpected error: ${err.message}`);
+    } finally {
+      if (running.get(campaign.id) === run) running.delete(campaign.id);
     }
+  }
+
+  // Called by POST /pause. Marks the campaign paused, then tells its loop to stop before the next email.
+  async function pauseCampaign(orgId, campaignId) {
+    const paused = await store.pauseCampaign(orgId, campaignId, PAUSED_BY_USER);
+    if (!paused) return { status: 409, error: 'This campaign is not sending.' };
+    const run = running.get(campaignId);
+    if (run) run.stop = true;
+    return { status: 200 };
   }
 
   // Called by POST /send. Returns an error, or starts the loop and returns immediately.
@@ -162,13 +192,15 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     if (pf.errors.length) return { status: 400, error: pf.errors.join(' '), errors: pf.errors };
     const { pending } = await store.countSuppressedPending(campaign.id, orgId);
     if (!pending) return { status: 400, error: 'No pending recipients' };
+    // A paused loop finishes the email it is on before it stops; never run two loops for one campaign.
+    if (running.has(campaign.id)) return { status: 409, error: 'This campaign is still stopping. Try again in a few seconds.' };
     const claimed = await store.claimCampaign(orgId, campaign.id, ['draft', 'paused']);
     if (!claimed) return { status: 409, error: 'Campaign is already sending' };
     const done = runCampaign(orgId, claimed, { org: pf.org, businessAddress: pf.businessAddress, rate: pf.rate });
     return { status: 200, pending, done };
   }
 
-  return { preflight, testRun, sendTest, runCampaign, startCampaign };
+  return { preflight, testRun, sendTest, runCampaign, startCampaign, pauseCampaign };
 }
 
-module.exports = { createSender, domainOf, domainAllowed };
+module.exports = { createSender, domainOf, domainAllowed, PAUSED_BY_USER, PAUSED_BY_RESTART };

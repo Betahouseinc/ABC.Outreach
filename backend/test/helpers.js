@@ -16,6 +16,17 @@ function fakeStore({ org = { id: 'org1', name: 'Acme', business_address: '1 Main
       c.status = 'sending';
       return { ...c };
     },
+    async pauseCampaign(orgId, id, message) {
+      const c = s.campaigns[id];
+      if (!c || c.status !== 'sending') return null;
+      Object.assign(c, { status: 'paused', last_error: message });
+      return { id };
+    },
+    async pauseInterruptedSends(message) {
+      const hit = Object.values(s.campaigns).filter(c => c.status === 'sending');
+      hit.forEach(c => Object.assign(c, { status: 'paused', last_error: message }));
+      return hit.map(c => ({ id: c.id }));
+    },
     async updateCampaign(id, patch) { Object.assign(s.campaigns[id] || (s.campaigns[id] = { id }), patch); },
     async refreshCounts(campaignId) {
       const mine = s.recipients.filter(r => r.campaign_id === campaignId);

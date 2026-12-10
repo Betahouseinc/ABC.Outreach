@@ -84,11 +84,23 @@ router.post('/:id/upload-recipients', upload.single('file'), async (req, res) =>
       data.forEach(r => existing.add(r.email.toLowerCase()));
       if (data.length < 1000) break;
     }
-    const rows = parsed.rows.filter(r => !existing.has(r.email))
+    const fresh = parsed.rows.filter(r => !existing.has(r.email));
+
+    // Skip addresses on this company's suppression list (unsubscribed, bounced, complained), so they never
+    // count as recipients. The send loop checks the list again before every batch.
+    const suppressed = new Set();
+    for (let i = 0; i < fresh.length; i += 200) {
+      const { data, error } = await db.from('suppressions').select('email').eq('org_id', req.orgId).in('email', fresh.slice(i, i + 200).map(r => r.email));
+      if (error) return res.status(500).json({ error: error.message });
+      data.forEach(r => suppressed.add(r.email.toLowerCase()));
+    }
+    const rows = fresh.filter(r => !suppressed.has(r.email))
       .map(r => ({ id: uuidv4(), campaign_id: campaignId, org_id: req.orgId, email: r.email, name: r.name, fields: r.fields }));
 
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await db.from('recipients').insert(rows.slice(i, i + 500));
+      // 23505: unique (campaign, email), from migration 010. Two uploads to one campaign at once.
+      if (error && error.code === '23505') return res.status(409).json({ error: 'Some of these addresses were added by another upload at the same time. Upload the file again: addresses already in the campaign are skipped.' });
       if (error) return res.status(500).json({ error: error.message });
     }
 
@@ -98,7 +110,7 @@ router.post('/:id/upload-recipients', upload.single('file'), async (req, res) =>
     res.json({
       added: rows.length,
       total: count,
-      skipped: { invalid: parsed.invalid, duplicates: parsed.duplicates + (parsed.rows.length - rows.length) },
+      skipped: { invalid: parsed.invalid, duplicates: parsed.duplicates + (parsed.rows.length - fresh.length), suppressed: suppressed.size },
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

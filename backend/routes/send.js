@@ -28,6 +28,17 @@ router.post('/:id/send', async (req, res) => {
   }
 });
 
+// Pause a sending campaign. It stops before its next email; Resume (POST /send) sends only what is still pending.
+router.post('/:id/pause', async (req, res) => {
+  try {
+    const out = await sender.pauseCampaign(req.orgId, req.params.id);
+    if (out.status !== 200) return res.status(out.status).json({ error: out.error });
+    res.json({ message: 'Paused' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Full pipeline without sending: checks, counts and a rendered preview of the first recipient.
 router.post('/:id/test-run', async (req, res) => {
   try {

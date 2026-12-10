@@ -1,8 +1,9 @@
-// Minimal in-memory stand-in for the Supabase query builder: only what routes/templates.js uses.
+// Minimal in-memory stand-in for the Supabase query builder: only what routes/templates.js and the
+// recipient upload in routes/campaigns.js use.
 function fakeDb(tables) {
   const from = name => {
     const rows = tables[name] || (tables[name] = []);
-    let op = 'select', payload = null, filters = [], wantRows = false, single = null, head = false;
+    let op = 'select', payload = null, filters = [], wantRows = false, single = null, head = false, slice = null;
     const match = r => filters.every(f => f(r));
     const q = {
       select(cols, opts = {}) { if (op === 'select') head = !!opts.head; else wantRows = true; return q; },
@@ -12,12 +13,14 @@ function fakeDb(tables) {
       eq(k, v) { filters.push(r => r[k] === v); return q; },
       in(k, vs) { filters.push(r => vs.includes(r[k])); return q; },
       order() { return q; },
+      range(a, b) { slice = [a, b + 1]; return q; },
       single() { single = 'single'; return q; },
       maybeSingle() { single = 'maybe'; return q; },
       then(resolve, reject) {
         try {
           let out;
           if (op === 'select') out = rows.filter(match).map(r => ({ ...r }));
+          if (op === 'select' && slice) out = out.slice(...slice);
           if (op === 'insert') {
             if (payload.some(p => rows.some(r => r.id === p.id))) return resolve({ data: null, error: { message: 'duplicate key' } });
             const now = new Date().toISOString();

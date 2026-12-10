@@ -41,6 +41,11 @@ api.use('/admin', requireAuth, orgMiddleware, require('./routes/admin'));
 app.use('/api', api);
 
 if (require.main === module) {
+  // A restart kills any running send loop. Mark those campaigns paused so they can be resumed, not stuck on "sending".
+  const { PAUSED_BY_RESTART } = require('./lib/sender');
+  require('./lib/store').pauseInterruptedSends(PAUSED_BY_RESTART)
+    .then(rows => { if (rows.length) console.warn(`[exo-mail] paused ${rows.length} campaign(s) interrupted by a restart: ${rows.map(r => r.id).join(', ')}`); })
+    .catch(err => console.error('[exo-mail] could not check for interrupted sends:', err.message));
   // HOST=127.0.0.1 on the server so only Caddy can reach the app port.
   app.listen(config.port, process.env.HOST || undefined, () => console.log(`exo-mail backend running on http://localhost:${config.port} (provider: ${config.provider}, dry run: ${config.dryRun})`));
 }
