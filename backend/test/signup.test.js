@@ -31,7 +31,7 @@ test('a sign-up token is not accepted as an unsubscribe token or vice versa', ()
 
 function sender(status) {
   const store = fakeStore({ recipients: [{ id: 'r1', campaign_id: 'c1', email: 'u@test.com', name: 'U' }] });
-  store.campaigns.c1 = { id: 'c1', status: 'draft', subject: 'Hi', from_name: 'A', from_email: 'news@example.com', html_body: '<p>Hi</p>' };
+  store.campaigns.c1 = { id: 'c1', status: 'draft', subject: 'Hi', from_name: 'A', from_email: 'news@example.com', html_body: '<p>Hi</p>', recipient_reason: 'You asked us to keep in touch.', per_minute_limit: 600, min_gap_seconds: 0, max_gap_seconds: 0 };
   const mailer = fakeMailer();
   const accounts = { async sendingStatus() { return status; } };
   return { store, mailer, s: createSender({ store, mailer, config: baseConfig, accounts, sleep: async () => {}, log: { error() {} } }) };

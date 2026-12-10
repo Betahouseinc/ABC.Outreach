@@ -4,6 +4,8 @@ const { randomUUID: uuidv4 } = require('crypto');
 const multer = require('multer');
 const db = require('../db');
 const { parseRecipients, EMAIL_RE } = require('../lib/csv');
+const { campaignSettings } = require('../lib/throttle');
+const { slugify } = require('../lib/render');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -38,19 +40,30 @@ router.post('/', async (req, res) => {
   if (!name || !subject || !from_name || !from_email || !html_body)
     return res.status(400).json({ error: 'name, subject, from_name, from_email, html_body required' });
 
+  const settings = campaignSettings(req.body);
+  if (settings.error) return res.status(400).json({ error: settings.error });
+  const extra = settings.fields;
+  if ((extra.min_gap_seconds ?? 20) > (extra.max_gap_seconds ?? 60)) return res.status(400).json({ error: 'The maximum gap must be at least the minimum gap' });
+
   const id = uuidv4();
-  const { data, error } = await db.from('campaigns').insert({ id, org_id: req.orgId, name, subject, from_name, from_email, template_id: template_id || null, status: 'draft', html_body }).select().single();
+  const { data, error } = await db.from('campaigns').insert({ slug: slugify(name), ...extra, id, org_id: req.orgId, name, subject, from_name, from_email, template_id: template_id || null, status: 'draft', html_body }).select().single();
   if (error) return res.status(500).json({ error: error.message });
   res.json(data);
 });
 
 // Edit a campaign that hasn't gone out yet (draft or paused).
 router.put('/:id', async (req, res) => {
-  const { data: campaign } = await db.from('campaigns').select('status').eq('id', req.params.id).eq('org_id', req.orgId).maybeSingle();
+  const { data: campaign } = await db.from('campaigns').select('status, min_gap_seconds, max_gap_seconds').eq('id', req.params.id).eq('org_id', req.orgId).maybeSingle();
   if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
-  if (!['draft', 'paused'].includes(campaign.status)) return res.status(400).json({ error: `A ${campaign.status} campaign can't be edited` });
+  if (!['draft', 'paused'].includes(campaign.status)) return res.status(400).json({ error: `A ${campaign.status} campaign can't be edited. Pause it first.` });
 
-  const fields = {};
+  const settings = campaignSettings(req.body);
+  if (settings.error) return res.status(400).json({ error: settings.error });
+  const minGap = settings.fields.min_gap_seconds ?? campaign.min_gap_seconds ?? 20;
+  const maxGap = settings.fields.max_gap_seconds ?? campaign.max_gap_seconds ?? 60;
+  if (maxGap < minGap) return res.status(400).json({ error: 'The maximum gap must be at least the minimum gap' });
+
+  const fields = { ...settings.fields };
   for (const k of ['name', 'subject', 'from_name', 'from_email', 'html_body']) {
     if (req.body[k] === undefined) continue;
     const v = String(req.body[k]).trim();

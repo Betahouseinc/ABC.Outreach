@@ -37,7 +37,8 @@ api.use(express.json({ limit: '10mb' }));
 api.use('/signup', rateLimit({ windowMs: 10 * 60_000, max: 10 }), require('./routes/signup')); // public
 api.use('/templates', requireAuth, orgMiddleware, require('./routes/templates'));
 api.use('/campaigns', requireAuth, orgMiddleware, require('./routes/campaigns'));
-api.use('/campaigns', requireAuth, orgMiddleware, require('./routes/send'));
+const sendRoutes = require('./routes/send');
+api.use('/campaigns', requireAuth, orgMiddleware, sendRoutes);
 api.use('/settings', requireAuth, orgMiddleware, require('./routes/settings'));
 api.use('/admin', requireAuth, orgMiddleware, require('./routes/admin'));
 app.use('/api', api);
@@ -45,6 +46,8 @@ app.use('/api', api);
 if (require.main === module) {
   // HOST=127.0.0.1 on the server so only Caddy can reach the app port.
   app.listen(config.port, process.env.HOST || undefined, () => console.log(`exo-mail backend running on http://localhost:${config.port} (provider: ${config.provider}, dry run: ${config.dryRun})`));
+  // Continues campaigns waiting on their daily limit, soft-bounce retries or approved follow-ups.
+  require('./lib/scheduler').createScheduler({ store: require('./lib/store'), sender: sendRoutes.sender, config }).start();
 }
 
 module.exports = app;

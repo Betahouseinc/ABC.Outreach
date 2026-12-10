@@ -25,14 +25,112 @@ module.exports = {
   },
 
   // Atomically move a campaign into "sending" so a double click can't start two senders.
-  async claimCampaign(orgId, id, fromStatuses) {
-    const rows = check(await db.from('campaigns').update({ status: 'sending', last_error: null })
+  // token identifies this send loop: a loop stops as soon as the campaign's run_token isn't its own.
+  async claimCampaign(orgId, id, fromStatuses, token = null) {
+    const rows = check(await db.from('campaigns').update({ status: 'sending', last_error: null, next_send_at: null, run_token: token })
       .eq('id', id).eq('org_id', orgId).in('status', fromStatuses).select());
     return rows && rows[0] ? rows[0] : null;
   },
 
   async updateCampaign(id, patch) {
     check(await db.from('campaigns').update(patch).eq('id', id));
+  },
+
+  // Read before every send: the loop carries on only while the campaign is still "sending" under its token.
+  async getCampaignState(id) {
+    const { data } = await db.from('campaigns').select('status, run_token').eq('id', id).maybeSingle();
+    return data;
+  },
+
+  // Updates only if the campaign is still sending under this loop's token (never overwrites a pause or cancel).
+  async updateCampaignIf(id, token, patch) {
+    let q = db.from('campaigns').update(patch).eq('id', id).eq('status', 'sending');
+    q = token ? q.eq('run_token', token) : q.is('run_token', null);
+    const rows = check(await q.select('id'));
+    return !!(rows && rows.length);
+  },
+
+  // A person pauses or cancels from the app. The send loop notices before its next send.
+  async pauseCampaign(orgId, id, message) {
+    const rows = check(await db.from('campaigns').update({ status: 'paused', last_error: message, next_send_at: null })
+      .eq('id', id).eq('org_id', orgId).in('status', ['sending', 'waiting']).select());
+    return rows && rows[0] ? rows[0] : null;
+  },
+
+  async cancelCampaign(orgId, id) {
+    const rows = check(await db.from('campaigns').update({ status: 'cancelled', next_send_at: null })
+      .eq('id', id).eq('org_id', orgId).in('status', ['sending', 'waiting', 'paused']).select());
+    if (!rows || !rows[0]) return null;
+    check(await db.from('recipients').update({ status: 'cancelled', next_attempt_at: null })
+      .eq('campaign_id', id).eq('org_id', orgId).in('status', ['pending', 'soft_bounced']));
+    return rows[0];
+  },
+
+  // Campaigns whose daily limit has reset, or whose retries / follow-ups are due.
+  async campaignsDue(nowIso) {
+    return check(await db.from('campaigns').select('*').eq('status', 'waiting').lte('next_send_at', nowIso).limit(50)) || [];
+  },
+
+  // At start-up: a campaign still "sending" lost its loop when the server stopped. Pause it for a person to resume.
+  async recoverInterrupted(message) {
+    return check(await db.from('campaigns').update({ status: 'paused', last_error: message }).eq('status', 'sending').select('id')) || [];
+  },
+
+  // Real (non-test) sends of this campaign since sinceIso, and the time of the oldest one.
+  async sendsSince(campaignId, sinceIso) {
+    const { count, error } = await db.from('events').select('id', { count: 'exact', head: true })
+      .eq('campaign_id', campaignId).eq('type', 'send').not('recipient_id', 'is', null).gte('created_at', sinceIso);
+    if (error) throw new Error(error.message);
+    const first = check(await db.from('events').select('created_at')
+      .eq('campaign_id', campaignId).eq('type', 'send').not('recipient_id', 'is', null).gte('created_at', sinceIso)
+      .order('created_at', { ascending: true }).limit(1)) || [];
+    return { count: count || 0, oldest: first[0] ? first[0].created_at : null };
+  },
+
+  async getSteps(campaignId, orgId) {
+    return check(await db.from('campaign_steps').select('*').eq('campaign_id', campaignId).eq('org_id', orgId)
+      .order('step_no', { ascending: true })) || [];
+  },
+
+  // Up to `limit` recipients with something due now, each with sendStep = the step to send:
+  // new recipients (step 1), soft-bounce retries (same step again), then approved follow-up steps.
+  async dueRecipients(campaignId, orgId, approvedSteps, limit, now = new Date()) {
+    const out = [];
+    const base = () => db.from('recipients').select('*').eq('campaign_id', campaignId).eq('org_id', orgId)
+      .order('id', { ascending: true }).limit(limit - out.length);
+    out.push(...(check(await base().eq('status', 'pending')) || []).map(r => ({ ...r, sendStep: 1 })));
+    if (out.length < limit) {
+      const rows = check(await base().eq('status', 'soft_bounced').lte('next_attempt_at', now.toISOString())) || [];
+      out.push(...rows.map(r => ({ ...r, sendStep: Math.max(1, r.step || 1) })));
+    }
+    for (const s of approvedSteps) {
+      if (out.length >= limit) break;
+      const cutoff = new Date(now.getTime() - s.delay_days * 86_400_000).toISOString();
+      const rows = check(await base().in('status', ['sent', 'delivered']).eq('step', s.step_no - 1)
+        .is('replied_at', null).lte('sequence_started_at', cutoff)) || [];
+      out.push(...rows.map(r => ({ ...r, sendStep: s.step_no })));
+    }
+    return out;
+  },
+
+  // When this campaign next has something to send (ISO string), or null if it's finished.
+  async nextDueAt(campaignId, orgId, approvedSteps, now = new Date()) {
+    const times = [];
+    const first = async (q, col) => {
+      const rows = check(await q.order(col, { ascending: true }).limit(1)) || [];
+      return rows[0] ? rows[0][col] : null;
+    };
+    const base = cols => db.from('recipients').select(cols).eq('campaign_id', campaignId).eq('org_id', orgId);
+    if (await first(base('id').eq('status', 'pending'), 'id')) times.push(now.getTime());
+    const retry = await first(base('next_attempt_at').eq('status', 'soft_bounced').not('next_attempt_at', 'is', null), 'next_attempt_at');
+    if (retry) times.push(Date.parse(retry));
+    for (const s of approvedSteps) {
+      const start = await first(base('sequence_started_at').in('status', ['sent', 'delivered']).eq('step', s.step_no - 1)
+        .is('replied_at', null).not('sequence_started_at', 'is', null), 'sequence_started_at');
+      if (start) times.push(Date.parse(start) + s.delay_days * 86_400_000);
+    }
+    if (!times.length) return null;
+    return new Date(Math.max(now.getTime(), Math.min(...times))).toISOString();
   },
 
   async refreshCounts(campaignId, orgId) {
