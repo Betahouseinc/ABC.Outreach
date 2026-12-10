@@ -229,6 +229,19 @@ module.exports = {
     return data && data[0] ? data[0] : null;
   },
 
+  // Replied people get nothing more from any of this company's campaigns. Returns the recipient rows changed.
+  async markReplied(orgId, emails, campaignId) {
+    const now = new Date().toISOString();
+    const rows = [];
+    for (let i = 0; i < emails.length; i += 200) {
+      const chunk = emails.slice(i, i + 200);
+      rows.push(...(check(await db.from('recipients').update({ status: 'replied', replied_at: now, next_attempt_at: null })
+        .eq('org_id', orgId).in('email', chunk).in('status', ['pending', 'sent', 'delivered', 'soft_bounced']).select('id, email, campaign_id')) || []));
+    }
+    for (const r of rows) await this.insertEvent({ org_id: orgId, campaign_id: r.campaign_id, recipient_id: r.id, message_id: null, email: r.email.toLowerCase(), type: 'reply', detail: { markedFrom: campaignId } });
+    return rows;
+  },
+
   async verifiedDomains(orgId) {
     const rows = check(await db.from('sender_domains').select('domain').eq('org_id', orgId).eq('status', 'verified')) || [];
     return new Set(rows.map(r => r.domain));

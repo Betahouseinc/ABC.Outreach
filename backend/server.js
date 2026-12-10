@@ -39,6 +39,7 @@ api.use('/templates', requireAuth, orgMiddleware, require('./routes/templates'))
 api.use('/campaigns', requireAuth, orgMiddleware, require('./routes/campaigns'));
 const sendRoutes = require('./routes/send');
 api.use('/campaigns', requireAuth, orgMiddleware, sendRoutes);
+api.use('/campaigns', requireAuth, orgMiddleware, require('./routes/sequence'));
 api.use('/settings', requireAuth, orgMiddleware, require('./routes/settings'));
 api.use('/admin', requireAuth, orgMiddleware, require('./routes/admin'));
 app.use('/api', api);
