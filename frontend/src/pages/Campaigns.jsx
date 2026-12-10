@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { Icon, RowMenu, useConfirm } from '../ui';
 
-const FILTERS = [['', 'All'], ['draft', 'Drafts'], ['sending', 'Sending'], ['paused', 'Paused'], ['sent', 'Sent']];
+const FILTERS = [['', 'All'], ['draft', 'Drafts'], ['sending', 'Sending'], ['waiting', 'Waiting'], ['paused', 'Paused'], ['sent', 'Sent'], ['cancelled', 'Cancelled']];
 
 export default function Campaigns() {
   const nav = useNavigate();

@@ -1,9 +1,13 @@
 // Applies one SES event (delivered via SNS) to recipients, events and the suppression list.
 // https://docs.aws.amazon.com/ses/latest/dg/event-publishing-retrieving-sns-contents.html
 
+// Soft (transient) bounces: retried after these delays, then suppressed on the next soft bounce.
+const SOFT_BOUNCE_RETRY_HOURS = [6, 24];
+const MAX_SOFT_BOUNCE_RETRIES = SOFT_BOUNCE_RETRY_HOURS.length;
+
 // orgIds: the companies this event's SNS topic may affect (['*'] = any). A customer controls their own
 // topic and could publish anything to it, so an event only ever touches messages of its own company.
-async function handleSesEvent(store, event, { orgIds = ['*'] } = {}) {
+async function handleSesEvent(store, event, { orgIds = ['*'], now = () => Date.now() } = {}) {
   const type = event && (event.eventType || event.notificationType);
   const messageId = event && event.mail && event.mail.messageId;
   if (!type || !messageId) return { ignored: 'not an SES event' };
@@ -20,15 +24,29 @@ async function handleSesEvent(store, event, { orgIds = ['*'] } = {}) {
     const permanent = b.bounceType === 'Permanent';
     for (const r of b.bouncedRecipients || []) {
       const email = (r.emailAddress || '').toLowerCase();
+      if (await store.eventExists(messageId, 'bounce', email)) { actions.push(`duplicate bounce for ${email} ignored`); continue; }
       await store.insertEvent({ ...base, email, type: 'bounce', detail: { bounceType: b.bounceType, bounceSubType: b.bounceSubType, diagnosticCode: r.diagnosticCode || null } });
+      const why = `${b.bounceType}/${b.bounceSubType}`;
       if (permanent) {
-        await store.addSuppression(link.org_id, email, 'bounce', `${b.bounceType}/${b.bounceSubType}`);
+        await store.addSuppression(link.org_id, email, 'bounce', why);
         actions.push(`suppressed ${email}`);
+        if (isRecipient(email)) await store.updateRecipient(link.recipient_id, { status: 'bounced', next_attempt_at: null, error_msg: `Bounce: ${b.bounceSubType || b.bounceType}` });
+        continue;
       }
-      if (isRecipient(email)) {
-        await store.updateRecipient(link.recipient_id, permanent
-          ? { status: 'bounced', error_msg: `Bounce: ${b.bounceSubType || b.bounceType}` }
-          : { error_msg: `Soft bounce: ${b.bounceSubType || b.bounceType}` });
+      // Soft bounce: retry this step later, up to MAX_SOFT_BOUNCE_RETRIES times, then suppress.
+      if (!isRecipient(email)) continue;
+      const rec = await store.getRecipient(link.recipient_id);
+      if (!rec || !['sent', 'delivered', 'soft_bounced'].includes(rec.status)) continue;
+      const count = (rec.soft_bounce_count || 0) + 1;
+      if (count > MAX_SOFT_BOUNCE_RETRIES) {
+        await store.addSuppression(link.org_id, email, 'bounce', `${why} (soft bounce ${count} times)`);
+        await store.updateRecipient(rec.id, { status: 'bounced', soft_bounce_count: count, next_attempt_at: null, error_msg: `Soft bounce ${count} times: ${b.bounceSubType || b.bounceType}` });
+        actions.push(`suppressed ${email} after ${count} soft bounces`);
+      } else {
+        const at = new Date(now() + SOFT_BOUNCE_RETRY_HOURS[count - 1] * 3600_000).toISOString();
+        await store.updateRecipient(rec.id, { status: 'soft_bounced', soft_bounce_count: count, next_attempt_at: at, error_msg: `Soft bounce ${count}: ${b.bounceSubType || b.bounceType}; retrying` });
+        if (link.campaign_id) await store.wakeCampaign(link.campaign_id, at);
+        actions.push(`retry ${count} for ${email} at ${at}`);
       }
     }
   } else if (type === 'Complaint') {
@@ -53,4 +71,4 @@ async function handleSesEvent(store, event, { orgIds = ['*'] } = {}) {
   return { type, actions };
 }
 
-module.exports = { handleSesEvent };
+module.exports = { handleSesEvent, SOFT_BOUNCE_RETRY_HOURS, MAX_SOFT_BOUNCE_RETRIES };

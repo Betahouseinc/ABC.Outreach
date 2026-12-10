@@ -1,11 +1,48 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../api';
 
+// Footer line, throttling and UTM settings. Shared by the edit dialog and the New campaign wizard.
+export function SafetyFields({ form, set, idPrefix = 'sf' }) {
+  const num = k => e => set(k, e.target.value === '' ? '' : Number(e.target.value));
+  return (
+    <>
+      <div className="form-group">
+        <label htmlFor={`${idPrefix}-reason`}>Why they're receiving this (footer)</label>
+        <textarea id={`${idPrefix}-reason`} value={form.recipient_reason || ''} onChange={e => set('recipient_reason', e.target.value)} style={{ minHeight: 60 }}
+          placeholder="You're receiving this because {{company}} sells online in {{city}}, and we help retailers like you." />
+        <p className="form-hint">Required before sending. Shown above your business address and the unsubscribe link. Merge tags work here.</p>
+      </div>
+      <div className="form-row">
+        <div className="form-group"><label htmlFor={`${idPrefix}-daily`}>Max emails per day</label>
+          <input id={`${idPrefix}-daily`} type="number" min="1" max="50000" value={form.daily_limit} onChange={num('daily_limit')} />
+          <p className="form-hint">Counts every email of the sequence. Start low (50) on a new domain.</p></div>
+        <div className="form-group"><label htmlFor={`${idPrefix}-minute`}>Max emails per minute</label>
+          <input id={`${idPrefix}-minute`} type="number" min="1" max="600" value={form.per_minute_limit} onChange={num('per_minute_limit')} /></div>
+      </div>
+      <div className="form-row">
+        <div className="form-group"><label htmlFor={`${idPrefix}-min`}>Random gap between emails: min (seconds)</label>
+          <input id={`${idPrefix}-min`} type="number" min="0" max="3600" value={form.min_gap_seconds} onChange={num('min_gap_seconds')} /></div>
+        <div className="form-group"><label htmlFor={`${idPrefix}-max`}>max (seconds)</label>
+          <input id={`${idPrefix}-max`} type="number" min="0" max="3600" value={form.max_gap_seconds} onChange={num('max_gap_seconds')} /></div>
+      </div>
+      <label className="check-row">
+        <input type="checkbox" checked={form.utm_enabled !== false} onChange={e => set('utm_enabled', e.target.checked)} />
+        <span>Add UTM tags to every link (utm_source=exomail, utm_medium=email, utm_campaign={form.slug || 'campaign name'})</span>
+      </label>
+    </>
+  );
+}
+
+export const SAFETY_DEFAULTS = { recipient_reason: '', daily_limit: 50, per_minute_limit: 2, min_gap_seconds: 20, max_gap_seconds: 60, utm_enabled: true };
+
+const SAFETY_KEYS = Object.keys(SAFETY_DEFAULTS).concat('slug');
+
 // Edit dialog for a draft or paused campaign: details, email HTML (or load a template), live preview.
 export default function EditCampaign({ campaign, onClose, onSaved }) {
   const [form, setForm] = useState({
     name: campaign.name, subject: campaign.subject, from_name: campaign.from_name,
     from_email: campaign.from_email, html_body: campaign.html_body, template_id: campaign.template_id || '',
+    ...Object.fromEntries(SAFETY_KEYS.map(k => [k, campaign[k] ?? SAFETY_DEFAULTS[k] ?? ''])),
   });
   const [templates, setTemplates] = useState([]);
   const [error, setError] = useState('');
@@ -60,6 +97,13 @@ export default function EditCampaign({ campaign, onClose, onSaved }) {
             <input id="ec-from-email" type="email" value={form.from_email} onChange={e => set('from_email', e.target.value)} />
             <p className="form-hint">Must be on a verified sending domain, and ideally a mailbox that receives replies.</p></div>
         </div>
+
+        <details open={!campaign.recipient_reason} style={{ marginBottom: 18 }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 14, marginBottom: 12 }}>Sending safety: footer line, limits, UTM tags</summary>
+          <SafetyFields form={form} set={set} idPrefix="ec" />
+          <div className="form-group"><label htmlFor="ec-slug">Campaign slug (utm_campaign)</label>
+            <input id="ec-slug" value={form.slug || ''} onChange={e => set('slug', e.target.value)} placeholder="e.g. sydney-retail-wave-1" /></div>
+        </details>
 
         <div className="form-group">
           <label htmlFor="ec-template">Start from a template (replaces the email content below)</label>

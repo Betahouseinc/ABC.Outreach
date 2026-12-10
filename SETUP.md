@@ -12,12 +12,13 @@ with bounce/complaint handling over SNS, a suppression list, one-click unsubscri
 
 ## 1. Database
 
-Run `supabase/migrations/005_production_ready.sql` in Supabase → SQL Editor. It is idempotent.
-Then check RLS (every row must be `true`):
+Run the migrations in order in Supabase → SQL Editor (each is idempotent): `005` … `011`.
+`011_cold_email_safety.sql` adds throttling, pause/cancel, soft-bounce retries and follow-up steps; the backend
+from this version needs it. Then check RLS (every row must be `true`):
 
 ```sql
 SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public'
-  AND tablename IN ('organizations','profiles','campaigns','recipients','templates','suppressions','events','sender_domains')
+  AND tablename IN ('organizations','profiles','campaigns','recipients','templates','suppressions','events','sender_domains','campaign_steps')
   ORDER BY tablename;
 ```
 
@@ -61,6 +62,9 @@ IAM user for the backend — send-only:
 ```
 
 ### Production access request (use case)
+
+> **Cold outreach?** Read `docs/DELIVERABILITY.md` §1 first. The text below describes an opted-in list and must
+> not be submitted for a cold campaign.
 
 Submit with `aws sesv2 put-account-details --production-access-enabled --mail-type MARKETING --website-url https://exommerce.online --contact-language EN --additional-contact-email-addresses hello@exommerce.online --use-case-description "<paragraph>"`.
 
@@ -123,12 +127,28 @@ Env: `VITE_API_URL=https://exomail.exommerce.online`, `VITE_SUPABASE_URL`, `VITE
 
 ## How sending works
 
-* **Send** refuses while `EMAIL_DRY_RUN` is on, and when: no business address, From domain not verified, merge tags with no value, or `APP_SECRET` unset.
-* **Pause** stops a sending campaign within about a second; **Resume** sends only recipients still pending. A campaign that
-  was sending when the server restarted is marked paused at startup, so it is never left stuck on "sending".
-* Uploads skip invalid addresses, duplicates (in the file and already in the campaign) and suppressed addresses.
-* Recipients are processed in id order at `SEND_RATE_PER_SEC`; suppressed addresses are skipped. Throttling is retried;
-  quota / credential / paused-account errors **pause** the campaign (Resume sends only what's left).
+See `docs/DELIVERABILITY.md` for DNS (SPF, DKIM, DMARC), the sending-domain recommendation and the warm-up plan.
+
+* **Send** refuses while `EMAIL_DRY_RUN` is on, and when: no business address, no "why you're receiving this" line,
+  From domain not verified, merge tags with no value (in any email of the sequence), or `APP_SECRET` unset.
+* **Limits per campaign:** max emails per 24 h (default 50), per minute (default 2), and a random gap between sends
+  (default 20–60 s). `SEND_RATE_PER_SEC` is a server-wide floor on top. When the daily limit is reached the campaign
+  goes to **waiting** and carries on by itself at `next_send_at` (the scheduler re-runs every pre-flight check first
+  and pauses the campaign if one fails). Suppressed addresses are skipped at import and again before every send.
+* **Pause / Resume / Cancel** at any time: the send loop re-reads the campaign before every email. Throttling errors
+  are retried; quota / credential / paused-account errors **pause** the campaign (Resume sends only what's left).
+  Resume is refused for a moment while a paused loop finishes the email it is on. A server restart pauses any
+  campaign that was mid-send. Only house companies may fall back to `DEFAULT_BUSINESS_ADDRESS`.
+* **Bounces and complaints** (SES → SNS → `/webhooks/ses`): hard bounces and complaints are suppressed at once; a soft
+  bounce is retried after 6 h and 24 h, and suppressed on the third.
+* **Sequences:** Email 1 is the campaign (day 0); Email 2–5 have a delay in days after Email 1 (defaults: day 3, 7).
+  A follow-up only sends after a person approves it, and never to anyone who replied (Mark as replied), bounced,
+  complained or unsubscribed.
+* **Links** get `utm_source=exomail&utm_medium=email&utm_campaign=<campaign slug>` (toggle per campaign).
+* **CSV import:** emails lowercased and trimmed; invalid, duplicate (in the file or the campaign), suppressed and
+  already-contacted (in another campaign that has gone out) addresses are skipped; optional MX check per domain.
+* Recipient statuses: pending, sent, delivered, soft_bounced, bounced, complained, unsubscribed, replied,
+  suppressed, failed, cancelled; opened / clicked are separate flags.
 * Merge tags: `{{name}}`, `{{first_name}}`, `{{email}}`, `{{unsubscribe_url}}`, `{{year}}`, `{{company_name}}`, `{{business_address}}`, plus any CSV column.
 * Public routes: `/track/*` (open pixel, signed click redirects), `/u/:token` (unsubscribe), `/webhooks/ses` (SNS).
 * Tests: `cd backend && npm test`.

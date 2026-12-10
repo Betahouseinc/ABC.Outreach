@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { createSender, PAUSED_BY_USER } = require('../lib/sender');
 const { fakeStore, fakeMailer, baseConfig } = require('./helpers');
 
-const campaign = { id: 'c1', status: 'draft', subject: 'Hi', from_name: 'Acme', from_email: 'news@example.com', html_body: '<body>Hello {{name}}</body>' };
+const campaign = { id: 'c1', status: 'draft', subject: 'Hi', from_name: 'Acme', from_email: 'news@example.com', html_body: '<body>Hello {{name}}</body>', recipient_reason: 'You asked us to keep in touch.' };
 const recipients = n => Array.from({ length: n }, (_, i) => ({ id: `r${String(i).padStart(4, '0')}`, campaign_id: 'c1', email: `user${i}@test.com`, name: `User ${i}` }));
 
 function setup({ n = 5, config = {}, accounts = null, org } = {}) {
