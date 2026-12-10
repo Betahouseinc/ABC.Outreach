@@ -12,6 +12,9 @@ const { throttleOf, nextGap, averageGapMs } = require('./throttle');
 const BATCH_SIZE = 25;
 const MAX_RETRIES = 3;
 const DAY_MS = 86_400_000;
+// When the daily limit is hit but a slot frees up within this time, the loop waits for it instead of stopping,
+// so on day 2+ sending keeps the same pace as day 1 rather than one email per scheduler tick.
+const MAX_INLINE_WAIT_MS = 10 * 60_000;
 
 // The campaign as it should render for one step: Email 1 is the campaign; later steps swap in their subject / body.
 function contentFor(campaign, stepNo, stepsByNo) {
@@ -187,9 +190,16 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
             await store.updateRecipient(r.id, { status: 'suppressed', next_attempt_at: null });
             continue;
           }
-          if (sentToday >= t.daily) {
+          // Daily limit: at most t.daily real sends in any rolling 24 hours.
+          while (sentToday >= t.daily) {
+            const freeAt = (oldest ? Date.parse(oldest) : now()) + DAY_MS; // when the oldest send leaves the window
+            if (freeAt - now() <= MAX_INLINE_WAIT_MS) {
+              await sleep(Math.max(0, freeAt - now()) + 1000);
+              ({ count: sentToday, oldest } = await store.sendsSince(campaign.id, new Date(now() - DAY_MS).toISOString()));
+              continue;
+            }
             await store.refreshCounts(campaign.id, orgId);
-            const at = new Date(Math.max(now(), (oldest ? Date.parse(oldest) : now()) + DAY_MS)).toISOString();
+            const at = new Date(freeAt).toISOString();
             await finish({ status: 'waiting', next_send_at: at, last_error: null });
             log.error(`[exo-mail] campaign ${campaign.id} reached its daily limit (${t.daily}); continues at ${at}`);
             return { waiting: true, nextSendAt: at };

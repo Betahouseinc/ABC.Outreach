@@ -45,7 +45,7 @@ function fakeStore({ org = { id: 'org1', name: 'Acme', business_address: '1 Main
       return hit.map(c => ({ id: c.id }));
     },
     async sendsSince(campaignId, sinceIso) {
-      const sends = s.events.filter(e => e.campaign_id === campaignId && e.type === 'send' && e.recipient_id && e.created_at >= sinceIso)
+      const sends = s.events.filter(e => e.campaign_id === campaignId && e.type === 'send' && e.recipient_id && e.created_at > sinceIso)
         .sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
       return { count: sends.length, oldest: sends[0] ? sends[0].created_at : null };
     },

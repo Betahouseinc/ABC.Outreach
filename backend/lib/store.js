@@ -76,13 +76,13 @@ module.exports = {
     return check(await db.from('campaigns').update({ status: 'paused', last_error: message }).eq('status', 'sending').select('id')) || [];
   },
 
-  // Real (non-test) sends of this campaign since sinceIso, and the time of the oldest one.
+  // Real (non-test) sends of this campaign strictly after sinceIso, and the time of the oldest one.
   async sendsSince(campaignId, sinceIso) {
     const { count, error } = await db.from('events').select('id', { count: 'exact', head: true })
-      .eq('campaign_id', campaignId).eq('type', 'send').not('recipient_id', 'is', null).gte('created_at', sinceIso);
+      .eq('campaign_id', campaignId).eq('type', 'send').not('recipient_id', 'is', null).gt('created_at', sinceIso);
     if (error) throw new Error(error.message);
     const first = check(await db.from('events').select('created_at')
-      .eq('campaign_id', campaignId).eq('type', 'send').not('recipient_id', 'is', null).gte('created_at', sinceIso)
+      .eq('campaign_id', campaignId).eq('type', 'send').not('recipient_id', 'is', null).gt('created_at', sinceIso)
       .order('created_at', { ascending: true }).limit(1)) || [];
     return { count: count || 0, oldest: first[0] ? first[0].created_at : null };
   },

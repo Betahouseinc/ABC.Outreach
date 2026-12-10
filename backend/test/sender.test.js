@@ -182,12 +182,26 @@ test('the scheduler continues a waiting campaign the next day, and finishes it',
   await (await sender.startCampaign('org1', store.campaigns.c1)).done;
   const scheduler = createScheduler({ store, sender, config: baseConfig, log: { error() {} }, now: () => new Date(clock.t) });
   assert.deepEqual(await scheduler.tick(), [], 'not due yet');
-  clock.t += 86_400_000;
+  clock.t = Date.parse(store.campaigns.c1.next_send_at);
   assert.deepEqual(await scheduler.tick(), ['c1']);
-  await new Promise(r => setImmediate(r));
-  for (let i = 0; i < 20 && store.campaigns.c1.status === 'sending'; i++) await new Promise(r => setImmediate(r));
+  for (let i = 0; i < 50 && store.campaigns.c1.status === 'sending'; i++) await new Promise(r => setImmediate(r));
   assert.equal(mailer.sent.length, 3);
   assert.equal(store.campaigns.c1.status, 'sent');
+});
+
+test('day 2 keeps the same pace: never more than the daily limit in any 24 hours', async () => {
+  const DAY = 86_400_000;
+  const { store, mailer, sender, clock } = setup({ n: 7, campaign: { daily_limit: 3, per_minute_limit: 60, min_gap_seconds: 30, max_gap_seconds: 30 } });
+  const t0 = clock.t;
+  await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  assert.equal(mailer.sent.length, 3);
+  clock.t = Date.parse(store.campaigns.c1.next_send_at);
+  assert.equal(clock.t, t0 + DAY, 'resumes exactly 24 h after the first send');
+  const out = await (await sender.continueCampaign('org1', store.campaigns.c1)).done;
+  assert.equal(mailer.sent.length, 6, 'a full day 2 in one run (waits for each slot instead of exiting)');
+  assert.equal(out.waiting, true);
+  const times = store.events.filter(e => e.type === 'send').map(e => Date.parse(e.created_at));
+  for (const t of times) assert.ok(times.filter(x => x > t - DAY && x <= t).length <= 3, 'rolling 24 h window respected');
 });
 
 test('the scheduler pauses a waiting campaign instead of continuing if a check now fails', async () => {
