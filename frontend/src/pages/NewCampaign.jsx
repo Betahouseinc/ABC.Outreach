@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
+import { SafetyFields, SAFETY_DEFAULTS } from './EditCampaign';
+import { ImportSummary, ImportOptions, importForm } from '../ImportSummary';
 
 const STEPS = ['Details', 'Template', 'Recipients', 'Review'];
 
@@ -17,8 +19,9 @@ export default function NewCampaign() {
 
   const [form, setForm] = useState({
     name: '', subject: '', from_name: '', from_email: '',
-    template_id: '', html_body: ''
+    template_id: '', html_body: '', ...SAFETY_DEFAULTS,
   });
+  const [importOpts, setImportOpts] = useState({ checkMx: true, includeContacted: false });
 
   useEffect(() => { api('/api/templates').then(r => r.json()).then(setTemplates); }, []);
 
@@ -70,9 +73,7 @@ export default function NewCampaign() {
       if (!id) return;
     }
     setUploading(true);
-    const fd = new FormData();
-    fd.append('file', file);
-    const r = await api(`/api/campaigns/${id}/upload-recipients`, { method: 'POST', body: fd });
+    const r = await api(`/api/campaigns/${id}/upload-recipients`, { method: 'POST', body: importForm(file, importOpts) });
     const d = await r.json();
     setUploading(false);
     if (!r.ok) { setError(d.error); return; }
@@ -127,7 +128,9 @@ export default function NewCampaign() {
                 <input type="email" value={form.from_email} onChange={e => set('from_email', e.target.value)} placeholder="you@yourdomain.com" />
               </div>
             </div>
-            <p style={{ fontSize: 12, color: 'var(--text3)', marginTop: -10 }}>The From address must be on a verified sending domain (Settings → Sending domains).</p>
+            <p style={{ fontSize: 12, color: 'var(--text3)', marginTop: -10, marginBottom: 20 }}>The From address must be on a verified sending domain (Settings → Sending domains).</p>
+            <h3 style={{ margin: '8px 0 14px', fontSize: 15 }}>Sending safety</h3>
+            <SafetyFields form={form} set={set} idPrefix="nc" />
           </div>
         )}
 
@@ -169,11 +172,10 @@ export default function NewCampaign() {
             <p style={{ color: 'var(--text2)', fontSize: 13, marginBottom: 20 }}>Upload a CSV with at minimum an <code style={{ background: 'var(--bg3)', padding: '1px 6px', borderRadius: 4 }}>email</code> column. Optionally include a <code style={{ background: 'var(--bg3)', padding: '1px 6px', borderRadius: 4 }}>name</code> column.</p>
 
             {uploadResult ? (
-              <div className="alert alert-success">
-                ✓ {uploadResult.added.toLocaleString()} recipients added — {uploadResult.total.toLocaleString()} total in campaign.
-                {uploadResult.skipped && (uploadResult.skipped.invalid + uploadResult.skipped.duplicates) > 0 && ` ${uploadResult.skipped.invalid + uploadResult.skipped.duplicates} skipped (invalid or duplicate).`}
-                <button style={{ marginLeft: 16, background: 'none', border: 'none', color: 'var(--success)', cursor: 'pointer', fontSize: 12, textDecoration: 'underline' }} onClick={() => setUploadResult(null)}>Upload another</button>
-              </div>
+              <>
+                <ImportSummary result={uploadResult} />
+                <button className="btn btn-secondary btn-sm" onClick={() => setUploadResult(null)}>Upload another file</button>
+              </>
             ) : (
               <label
                 className={`upload-zone${drag ? ' drag' : ''}`}
@@ -184,14 +186,15 @@ export default function NewCampaign() {
               >
                 <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--text3)" strokeWidth="1.5"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                 <p>{uploading ? 'Uploading...' : 'Drop your CSV here or click to browse'}</p>
-                <p style={{ fontSize: 11, marginTop: 4 }}>Columns: email, name (optional), any others become merge tags</p>
+                <p style={{ fontSize: 11, marginTop: 4 }}>Columns: email, then anything else (company, city, …), each usable as a merge tag like {'{{company}}'}</p>
                 <input type="file" accept=".csv" style={{ display: 'none' }} onChange={e => { uploadFile(e.target.files[0]); e.target.value = ''; }} />
               </label>
             )}
+            {!uploadResult && <ImportOptions value={importOpts} onChange={setImportOpts} />}
 
             <div style={{ marginTop: 20, padding: 16, background: 'var(--bg3)', borderRadius: 8 }}>
               <p style={{ fontSize: 12, color: 'var(--text2)', marginBottom: 8, fontWeight: 600 }}>CSV format example:</p>
-              <pre style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'monospace' }}{...{}}>{'email,name\njohn@example.com,John Smith\njane@example.com,Jane Doe'}</pre>
+              <pre style={{ fontSize: 11, color: 'var(--text3)', fontFamily: 'monospace' }}{...{}}>{'email,company,industry,city,leadgenai_score,fit,inbox_type,batch\njo@shop.com.au,Shop Co,Retail,Sydney,87,high,personal,A1'}</pre>
             </div>
           </div>
         )}
