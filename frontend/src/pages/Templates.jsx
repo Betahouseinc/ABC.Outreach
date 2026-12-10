@@ -5,7 +5,7 @@ import { Icon, useConfirm } from '../ui';
 const CATS = ['Newsletter', 'Marketing', 'Onboarding', 'Events', 'Transactional', 'Custom'];
 const EMPTY = { name: '', category: '', subject: '', html_body: '' };
 
-// Starter templates are seeded with fixed "tpl_" ids. They are never changed: editing one saves a copy.
+// Starter templates are seeded per org with "tpl_" ids. They are never changed: editing one saves a copy.
 const isBuiltIn = t => String(t.id).startsWith('tpl_');
 
 // Same tag syntax and normalisation as the backend's renderer (backend/lib/render.js).
