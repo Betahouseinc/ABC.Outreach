@@ -2,8 +2,9 @@
 // Kept in one place so tests can swap in an in-memory fake.
 const db = require('../db');
 
-// Statuses that mean SES accepted the message.
-const ACCEPTED = ['sent', 'delivered', 'bounced', 'complained'];
+// Statuses that mean SES accepted the message (at least once).
+const ACCEPTED = ['sent', 'delivered', 'soft_bounced', 'bounced', 'complained', 'unsubscribed', 'replied'];
+const RECIPIENT_STATUSES = ['pending', 'sent', 'delivered', 'soft_bounced', 'bounced', 'complained', 'unsubscribed', 'replied', 'suppressed', 'failed', 'cancelled'];
 
 function check({ data, error }) {
   if (error) throw new Error(error.message);
@@ -12,6 +13,7 @@ function check({ data, error }) {
 
 module.exports = {
   ACCEPTED,
+  RECIPIENT_STATUSES,
 
   async getOrg(orgId) {
     return check(await db.from('organizations').select('id, name, business_address').eq('id', orgId).single());
@@ -54,6 +56,11 @@ module.exports = {
     return check(await q) || [];
   },
 
+  async getRecipient(id) {
+    const { data } = await db.from('recipients').select('*').eq('id', id).maybeSingle();
+    return data;
+  },
+
   async updateRecipient(id, patch) {
     check(await db.from('recipients').update(patch).eq('id', id));
   },
@@ -65,7 +72,7 @@ module.exports = {
 
   async statusCounts(campaignId, orgId) {
     const out = {};
-    for (const s of ['pending', 'sent', 'delivered', 'bounced', 'complained', 'suppressed', 'unsubscribed', 'failed']) {
+    for (const s of RECIPIENT_STATUSES) {
       const { count } = await db.from('recipients').select('id', { count: 'exact', head: true })
         .eq('campaign_id', campaignId).eq('org_id', orgId).eq('status', s);
       out[s] = count || 0;
@@ -97,6 +104,20 @@ module.exports = {
       { org_id: orgId, email: email.toLowerCase(), reason, detail },
       { onConflict: 'org_id,email', ignoreDuplicates: true }
     ));
+  },
+
+  // SNS delivers at least once: used to ignore a bounce we've already counted.
+  async eventExists(messageId, type, email) {
+    const { data } = await db.from('events').select('id').eq('message_id', messageId).eq('type', type).eq('email', email).limit(1);
+    return !!(data && data.length);
+  },
+
+  // Make sure a finished or waiting campaign runs again by `at` (soft-bounce retry, newly approved step).
+  // Paused, cancelled and draft campaigns are left alone: a person restarts those.
+  async wakeCampaign(id, at) {
+    check(await db.from('campaigns').update({ status: 'waiting', next_send_at: at }).eq('id', id).eq('status', 'sent'));
+    check(await db.from('campaigns').update({ next_send_at: at }).eq('id', id).eq('status', 'waiting').gt('next_send_at', at));
+    check(await db.from('campaigns').update({ next_send_at: at }).eq('id', id).eq('status', 'waiting').is('next_send_at', null));
   },
 
   async insertEvent(row) {

@@ -27,6 +27,7 @@ function fakeStore({ org = { id: 'org1', name: 'Acme', business_address: '1 Main
       return s.recipients.filter(r => r.campaign_id === campaignId && r.status === 'pending' && (!afterId || r.id > afterId))
         .sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit).map(r => ({ ...r }));
     },
+    async getRecipient(id) { const r = s.recipients.find(x => x.id === id); return r ? { ...r } : null; },
     async updateRecipient(id, patch) { Object.assign(s.recipients.find(r => r.id === id), patch); },
     async updateRecipientIf(id, from, patch) {
       const r = s.recipients.find(x => x.id === id);
@@ -45,7 +46,14 @@ function fakeStore({ org = { id: 'org1', name: 'Acme', business_address: '1 Main
     async addSuppression(orgId, email, reason, detail) {
       if (!s.suppressions.some(x => x.org_id === orgId && x.email === email)) s.suppressions.push({ org_id: orgId, email, reason, detail });
     },
-    async insertEvent(row) { s.events.push(row); },
+    async insertEvent(row) { s.events.push({ created_at: new Date().toISOString(), ...row }); },
+    async eventExists(messageId, type, email) { return s.events.some(e => e.message_id === messageId && e.type === type && e.email === email); },
+    async wakeCampaign(id, at) {
+      const c = s.campaigns[id];
+      if (!c) return;
+      if (c.status === 'sent') Object.assign(c, { status: 'waiting', next_send_at: at });
+      else if (c.status === 'waiting' && (!c.next_send_at || c.next_send_at > at)) c.next_send_at = at;
+    },
     async findSendEvent(messageId) { return s.events.find(e => e.message_id === messageId && e.type === 'send') || null; },
     async verifiedDomains() { return s.domains; },
   };
