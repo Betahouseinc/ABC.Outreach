@@ -26,7 +26,7 @@ router.post('/:token', express.urlencoded({ extended: false }), async (req, res)
   try {
     await store.addSuppression(t.orgId, t.email, 'unsubscribe', t.campaignId);
     await store.insertEvent({ org_id: t.orgId, campaign_id: t.campaignId, recipient_id: t.recipientId, message_id: null, email: t.email, type: 'unsubscribe', detail: null });
-    if (t.recipientId) await store.updateRecipientIf(t.recipientId, ['pending', 'sent', 'delivered'], { status: 'unsubscribed' });
+    if (t.recipientId) await store.updateRecipientIf(t.recipientId, ['pending', 'sent', 'delivered', 'soft_bounced', 'replied'], { status: 'unsubscribed' });
   } catch (err) {
     console.error('[exo-mail] unsubscribe failed:', err.message);
     return res.status(500).send(page('Something went wrong', '<h1>Something went wrong</h1><p>Please try the link again in a minute.</p>'));

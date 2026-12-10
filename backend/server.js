@@ -14,7 +14,9 @@ app.use(securityHeaders);
 
 // PUBLIC — hit by recipients' mail clients and by Amazon SNS, so no auth and no CORS.
 app.use('/track', rateLimit({ windowMs: 60_000, max: 300 }), require('./routes/track'));
-app.use('/u', rateLimit({ windowMs: 60_000, max: 30 }), require('./routes/unsubscribe'));
+// One-click unsubscribes (RFC 8058) arrive from Gmail's / Yahoo's shared servers, so the per-IP limit must be generous.
+// Tokens are HMAC-signed, so a high limit doesn't help anyone guess them.
+app.use('/u', rateLimit({ windowMs: 60_000, max: 600 }), require('./routes/unsubscribe'));
 app.use('/webhooks', rateLimit({ windowMs: 60_000, max: 600 }), require('./routes/webhooks'));
 app.get('/health', (req, res) => res.json({ ok: true, provider: config.provider, dryRun: config.dryRun }));
 // Also checks the database. The server's daily cron calls it, which stops the free Supabase project pausing.
