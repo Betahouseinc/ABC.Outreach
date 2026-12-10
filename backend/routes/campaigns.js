@@ -6,6 +6,11 @@ const db = require('../db');
 const { parseRecipients, EMAIL_RE } = require('../lib/csv');
 const { campaignSettings } = require('../lib/throttle');
 const { slugify } = require('../lib/render');
+const store = require('../lib/store');
+const { mxStatus, planImport } = require('../lib/importer');
+
+// Someone in a campaign with one of these statuses has been (or is being) emailed.
+const CONTACTED_STATUSES = ['sending', 'waiting', 'paused', 'sent'];
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -88,18 +93,38 @@ router.post('/:id/upload-recipients', upload.single('file'), async (req, res) =>
 
     const parsed = parseRecipients(req.file.buffer.toString('utf-8'));
     if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const emails = parsed.rows.map(r => r.email);
 
-    // Skip addresses already in this campaign (paged: Supabase caps a select at 1000 rows).
-    const existing = new Set();
+    // Already in this campaign (paged: Supabase caps a select at 1000 rows).
+    const inCampaign = new Set();
     for (let from = 0; ; from += 1000) {
       const { data, error } = await db.from('recipients').select('email').eq('campaign_id', campaignId).eq('org_id', req.orgId).range(from, from + 999);
       if (error) return res.status(500).json({ error: error.message });
-      data.forEach(r => existing.add(r.email.toLowerCase()));
+      data.forEach(r => inCampaign.add(r.email.toLowerCase()));
       if (data.length < 1000) break;
     }
-    const rows = parsed.rows.filter(r => !existing.has(r.email))
-      .map(r => ({ id: uuidv4(), campaign_id: campaignId, org_id: req.orgId, email: r.email, name: r.name, fields: r.fields }));
 
+    // Suppressed (unsubscribed, bounced, complained, added by hand), and already in another campaign that has gone out.
+    const suppressed = new Set();
+    const contactedElsewhere = new Set();
+    for (let i = 0; i < emails.length; i += 200) {
+      const chunk = emails.slice(i, i + 200);
+      (await store.suppressedSet(req.orgId, chunk)).forEach(e => suppressed.add(e));
+      const { data, error } = await db.from('recipients').select('email, campaign_id').eq('org_id', req.orgId).in('email', chunk).neq('campaign_id', campaignId);
+      if (error) return res.status(500).json({ error: error.message });
+      const ids = [...new Set(data.map(r => r.campaign_id))];
+      if (!ids.length) continue;
+      const { data: live, error: e2 } = await db.from('campaigns').select('id').eq('org_id', req.orgId).in('id', ids).in('status', CONTACTED_STATUSES);
+      if (e2) return res.status(500).json({ error: e2.message });
+      const liveIds = new Set(live.map(c => c.id));
+      data.filter(r => liveIds.has(r.campaign_id)).forEach(r => contactedElsewhere.add(r.email.toLowerCase()));
+    }
+
+    const checkMx = req.body.check_mx === 'true';
+    const mx = checkMx ? await mxStatus(emails.map(e => e.split('@')[1])) : null;
+    const plan = planImport(parsed.rows, { inCampaign, suppressed, contactedElsewhere, includeContacted: req.body.include_contacted === 'true', mx });
+
+    const rows = plan.add.map(r => ({ id: uuidv4(), campaign_id: campaignId, org_id: req.orgId, email: r.email, name: r.name, fields: r.fields }));
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await db.from('recipients').insert(rows.slice(i, i + 500));
       if (error) return res.status(500).json({ error: error.message });
@@ -108,10 +133,22 @@ router.post('/:id/upload-recipients', upload.single('file'), async (req, res) =>
     const { count } = await db.from('recipients').select('*', { count: 'exact', head: true }).eq('campaign_id', campaignId).eq('org_id', req.orgId);
     await db.from('campaigns').update({ total_recipients: count }).eq('id', campaignId).eq('org_id', req.orgId);
 
+    const duplicates = parsed.duplicates + plan.counts.duplicates;
     res.json({
       added: rows.length,
       total: count,
-      skipped: { invalid: parsed.invalid, duplicates: parsed.duplicates + (parsed.rows.length - rows.length) },
+      skipped: { invalid: parsed.invalid, duplicates }, // kept for older clients
+      summary: {
+        imported: rows.length,
+        duplicates,
+        invalid: parsed.invalid,
+        suppressed: plan.counts.suppressed,
+        already_contacted: plan.counts.already_contacted,
+        no_mx: plan.counts.no_mx,
+        mx_unknown: plan.counts.mx_unknown,
+        mx_checked: checkMx,
+      },
+      no_mx_domains: plan.noMxDomains.slice(0, 50),
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
