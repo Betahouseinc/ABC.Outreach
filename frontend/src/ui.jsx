@@ -7,6 +7,7 @@ const PATHS = {
   template: <><path d="M4 4h16v16H4z" /><path d="M4 9h16" /><path d="M9 9v11" /></>,
   team: <><path d="M3 20a6 6 0 0 1 12 0" /><circle cx="9" cy="8" r="4" /><path d="M16 4.5a4 4 0 0 1 0 7" /><path d="M21 20a6 6 0 0 0-3.5-5.5" /></>,
   settings: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></>,
+  card: <><rect x="2.5" y="5" width="19" height="14" rx="2" /><path d="M2.5 10h19M6.5 15h4" /></>,
   signout: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="M16 17l5-5-5-5" /><path d="M21 12H9" /></>,
   plus: <path d="M12 5v14M5 12h14" />,
   search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>,

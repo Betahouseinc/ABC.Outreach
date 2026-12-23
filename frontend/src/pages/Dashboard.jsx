@@ -28,6 +28,7 @@ export default function Dashboard({ settings }) {
   const steps = [
     { done: domains.some(d => d.status === 'verified'), label: 'Sending domain verified', to: '/settings' },
     { done: !!(settings?.business_address || settings?.default_business_address), label: 'Business address added', to: '/settings' },
+    ...(settings?.billing_required ? [{ done: settings.plan_active, label: 'Plan active', to: '/billing' }] : []),
     { done: settings ? !settings.dry_run : false, label: 'Live sending switched on', hint: 'Set by your admin on the server' },
   ];
   const doneCount = steps.filter(s => s.done).length;

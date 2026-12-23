@@ -9,6 +9,7 @@ import Login from './pages/Login';
 import Signup from './pages/Signup';
 import Admin from './pages/Admin';
 import Settings from './pages/Settings';
+import Billing from './pages/Billing';
 import { useAuth } from './auth';
 import Logo from './Logo';
 import { Icon } from './ui';
@@ -26,9 +27,10 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
 
+  const loadSettings = () => api('/api/settings').then(r => (r.ok ? r.json() : null)).then(setSettings).catch(() => setSettings(null));
   useEffect(() => {
     if (!session) { setSettings(null); return; }
-    api('/api/settings').then(r => (r.ok ? r.json() : null)).then(setSettings).catch(() => setSettings(null));
+    loadSettings();
   }, [session]);
 
   useEffect(() => { setMenuOpen(false); }, [location.pathname]);
@@ -57,6 +59,7 @@ export default function App() {
             </NavLink>
           ))}
           {isAdmin && <NavLink to="/team" className={link}><Icon name="team" /> Team</NavLink>}
+          {settings?.billing_enabled && <NavLink to="/billing" className={link}><Icon name="card" /> Billing</NavLink>}
           <NavLink to="/settings" className={link}><Icon name="settings" /> Settings</NavLink>
         </nav>
         <div className="sidebar-foot">
@@ -91,8 +94,9 @@ export default function App() {
           <Route path="/campaigns/:id" element={<CampaignDetail />} />
           <Route path="/templates" element={<Templates />} />
           <Route path="/settings" element={<Settings onChange={setSettings} />} />
+          <Route path="/billing" element={<Billing settings={settings} onChange={loadSettings} />} />
           {isAdmin && <Route path="/team" element={<Admin />} />}
-          <Route path="/signup" element={<Navigate to="/" replace />} />
+          <Route path="/signup" element={<Navigate to={new URLSearchParams(location.search).get('plan') ? `/billing${location.search}` : '/'} replace />} />
         </Routes>
       </main>
     </div>

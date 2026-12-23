@@ -5,10 +5,14 @@ import Logo from '../Logo';
 
 const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
+const PLANS = { founding: 'Founding Launch', starter: 'Starter Workspace', agency: 'Agency / Multi-Brand' };
+
 // Self-service sign-up: company + email → confirmation email → choose a password (with ?token=) → signed in.
 export default function Signup() {
   const { signIn } = useAuth();
-  const token = new URLSearchParams(window.location.search).get('token');
+  const query = new URLSearchParams(window.location.search);
+  const token = query.get('token');
+  const plan = Object.hasOwn(PLANS, query.get('plan') || '') ? query.get('plan') : undefined; // from the pricing page
   const [company, setCompany] = useState('');
   const [email, setEmail] = useState('');
   const [agree, setAgree] = useState(false);
@@ -20,7 +24,7 @@ export default function Signup() {
   const start = async e => {
     e.preventDefault();
     setError(''); setBusy(true);
-    const r = await post('/api/signup/start', { company, email }).catch(() => null);
+    const r = await post('/api/signup/start', { company, email, plan }).catch(() => null);
     const d = r ? await r.json().catch(() => ({})) : {};
     setBusy(false);
     if (!r || !r.ok) { setError(d.error || 'Something went wrong. Try again.'); return; }
@@ -65,6 +69,7 @@ export default function Signup() {
           <div className="login-logo"><Logo height={72} /></div>
           <h1 className="login-title">Create your account</h1>
           <p className="login-sub">You'll send through your own Amazon SES account, which you connect after signing up.</p>
+          {plan && <p className="login-note"><strong>{PLANS[plan]}</strong> plan. You won't be charged now: you pay in the app, before your first campaign.</p>}
           {error && <div className="login-error" role="alert">{error}</div>}
           <label className="login-label">Company name
             <input value={company} onChange={e => setCompany(e.target.value)} required maxLength={120} autoComplete="organization" />

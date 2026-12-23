@@ -35,6 +35,12 @@ test('SES webhook rejects other topics and unsigned messages', async () => {
   assert.equal((await post({ Type: 'Notification', TopicArn: process.env.SNS_TOPIC_ARN, Message: '{}' })).status, 403);
 });
 
+test('Razorpay webhook rejects unsigned messages', async () => {
+  const r = await fetch(`${base}/webhooks/razorpay`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"event":"subscription.charged"}' });
+  assert.equal(r.status, 403);
+  assert.equal((await fetch(`${base}/api/billing`)).status, 401);
+});
+
 test('click tracking refuses unsigned redirects', async () => {
   const r = await fetch(`${base}/track/click/c1/r1?url=${encodeURIComponent('https://evil.com')}`, { redirect: 'manual' });
   assert.equal(r.status, 400);

@@ -264,3 +264,13 @@ tbody tr:hover td { background: #FAFDFB; }
 .link-btn { background: none; border: 0; color: var(--accent); font: inherit; font-weight: 500; padding: 0; align-self: flex-start; }
 .link-btn:hover { color: var(--accent-h); text-decoration: underline; }
 .loading-screen { min-height: 100vh; display: flex; align-items: center; justify-content: center; color: var(--text2); font-size: 14px; }
+
+/* Billing */
+.plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+.plan-card { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.plan-card.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.plan-pick { position: absolute; top: -12px; right: 18px; background: var(--accent); color: var(--accent-ink); }
+.plan-card ul { list-style: none; color: var(--text2); display: flex; flex-direction: column; gap: 4px; flex: 1; }
+.plan-card .btn { width: 100%; justify-content: center; }
+.plan-price { font-family: var(--ff-display); font-size: 26px; font-weight: 600; }
+.plan-price small { font-family: var(--ff-body); font-size: 13.5px; font-weight: 400; color: var(--text2); }
