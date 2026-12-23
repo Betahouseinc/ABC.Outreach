@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { Fragment, useState, useEffect } from 'react';
 import { api } from '../api';
 import { useConfirm } from '../ui';
 import AwsConnection from './AwsConnection';
+import DomainRecords from './DomainRecords';
 
 const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
@@ -18,6 +19,7 @@ export default function Settings({ onChange }) {
   const [orgName, setOrgName] = useState('');
   const [domains, setDomains] = useState([]);
   const [newDomain, setNewDomain] = useState('');
+  const [openDomain, setOpenDomain] = useState(null); // id of the domain whose DNS records are shown
   const [supp, setSupp] = useState({ suppressions: [], total: 0, page: 1, limit: 50 });
   const [search, setSearch] = useState('');
   const [newSupp, setNewSupp] = useState('');
@@ -55,7 +57,8 @@ export default function Settings({ onChange }) {
     setBusy('');
     if (!r.ok) return flash(d.error, true);
     setNewDomain('');
-    flash(`Added ${d.domain}. Click Verify to check it with Amazon SES.`);
+    flash(`Added ${d.domain}. Add the DNS records below, then click Verify.`);
+    setOpenDomain(d.id);
     loadDomains();
   };
 
@@ -146,7 +149,7 @@ export default function Settings({ onChange }) {
       <div className="card" style={{ marginBottom: 20 }}>
         <h3 style={{ fontSize: 15, marginBottom: 6 }}>Sending domains</h3>
         <p style={{ fontSize: 13, color: 'var(--text2)', marginBottom: 16 }}>
-          Campaigns can only send from addresses on a verified domain. The domain must already be set up in {s.aws_house ? 'Amazon SES' : 'your Amazon SES account'} (DKIM records added); Verify checks its status.
+          Campaigns can only send from addresses on a verified domain. Create the domain in {s.aws_house ? 'Amazon SES' : 'your Amazon SES account'} first, then add it here: DNS records shows exactly what to add at your DNS provider, and Verify checks the result.
         </p>
         {admin && (
           <form onSubmit={addDomain} style={{ display: 'flex', gap: 8, marginBottom: 16, maxWidth: 480 }}>
@@ -162,17 +165,21 @@ export default function Settings({ onChange }) {
               <thead><tr><th>Domain</th><th>Status</th><th>DKIM</th><th>MAIL FROM</th><th>Last checked</th><th></th></tr></thead>
               <tbody>
                 {domains.map(d => (
-                  <tr key={d.id}>
+                  <Fragment key={d.id}>
+                  <tr>
                     <td style={{ fontWeight: 500 }}>{d.domain}</td>
                     <td><DomainStatus d={d} /></td>
                     <td style={{ color: 'var(--text2)', fontSize: 12 }}>{d.dkim_status || '—'}</td>
                     <td style={{ color: 'var(--text2)', fontSize: 12 }}>{d.mail_from_status || '—'}</td>
                     <td style={{ color: 'var(--text2)', fontSize: 12 }}>{d.last_checked_at ? new Date(d.last_checked_at).toLocaleString() : '—'}</td>
                     <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button className="btn btn-secondary btn-sm" style={{ marginRight: 6 }} aria-expanded={openDomain === d.id} onClick={() => setOpenDomain(openDomain === d.id ? null : d.id)}>{openDomain === d.id ? 'Hide DNS records' : 'DNS records'}</button>
                       <button className="btn btn-secondary btn-sm" onClick={() => verifyDomain(d)} disabled={busy === d.id}>{busy === d.id ? 'Checking…' : 'Verify'}</button>
                       {admin && <button className="btn btn-secondary btn-sm" style={{ marginLeft: 6, color: 'var(--danger)' }} onClick={() => removeDomain(d)}>Remove</button>}
                     </td>
                   </tr>
+                  {openDomain === d.id && <tr><td colSpan={6} style={{ background: 'var(--bg)' }}><DomainRecords domain={d} house={s.aws_house} /></td></tr>}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

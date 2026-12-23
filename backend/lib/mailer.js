@@ -84,7 +84,7 @@ async function send(msg) {
   return sendViaSes(payload, orgSes);
 }
 
-// SES verification state for a sending domain, in the company's own SES account when it has one.
+// SES verification state and DNS details for a sending domain, in the company's own SES account when it has one.
 // Needs ses:GetEmailIdentity.
 async function getDomainStatus(domain, orgId) {
   if (config.provider !== 'ses') return { exists: true, verified: true, dkim: 'N/A', mailFrom: 'N/A', note: `Provider is ${config.provider}; SES check skipped` };
@@ -92,10 +92,16 @@ async function getDomainStatus(domain, orgId) {
   const orgSes = orgId ? await require('./awsAccounts').sesFor(orgId) : null;
   try {
     const out = await (orgSes ? orgSes.client : ses()).send(new GetEmailIdentityCommand({ EmailIdentity: domain }));
+    const dkim = out.DkimAttributes || {};
     return {
       exists: true,
       verified: !!out.VerifiedForSendingStatus,
-      dkim: (out.DkimAttributes && out.DkimAttributes.Status) || 'NOT_STARTED',
+      dkim: dkim.Status || 'NOT_STARTED',
+      // With "bring your own DKIM" the token is just a selector the owner already publishes: no CNAMEs to add.
+      dkimTokens: dkim.SigningAttributesOrigin === 'EXTERNAL' ? [] : dkim.Tokens || [],
+      dkimZone: dkim.SigningHostedZone || 'dkim.amazonses.com',
+      mailFromDomain: (out.MailFromAttributes && out.MailFromAttributes.MailFromDomain) || null,
+      region: orgSes ? orgSes.region : config.awsRegion,
       mailFrom: (out.MailFromAttributes && out.MailFromAttributes.MailFromDomainStatus) || 'NONE',
     };
   } catch (err) {
@@ -104,4 +110,4 @@ async function getDomainStatus(domain, orgId) {
   }
 }
 
-module.exports = { send, getDomainStatus, classifyError, formatFrom };
+module.exports = { send, getDomainStatus, classifyError, formatFrom, houseSes: ses };

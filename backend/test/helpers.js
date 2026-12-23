@@ -48,6 +48,7 @@ function fakeStore({ org = { id: 'org1', name: 'Acme', business_address: '1 Main
       const all = new Set(s.suppressions.filter(x => x.org_id === orgId).map(x => x.email));
       return new Set(emails.map(e => e.toLowerCase()).filter(e => all.has(e)));
     },
+    async countPending(campaignId) { return s.recipients.filter(r => r.campaign_id === campaignId && r.status === 'pending').length; },
     async countSuppressedPending(campaignId, orgId) {
       const pending = s.recipients.filter(r => r.campaign_id === campaignId && r.status === 'pending');
       const set = await s.suppressedSet(orgId, pending.map(r => r.email));

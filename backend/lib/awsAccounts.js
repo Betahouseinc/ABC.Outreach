@@ -4,6 +4,7 @@
 const crypto = require('crypto');
 const db = require('../db');
 const config = require('../config');
+const { readLimits } = require('./sesLimits');
 
 // Names created by deploy/exomail-ses-setup.yaml in the customer's account.
 const CONFIG_SET_NAME = 'exomail';
@@ -15,8 +16,9 @@ const NOT_CONNECTED = 'Connect your own Amazon SES account in Settings before se
 
 const userError = message => Object.assign(new Error(message), { userFacing: true });
 
+// Only listed companies may use our SES account. An empty list means none, never everyone.
 function isHouse(orgId) {
-  return !config.houseOrgIds.length || config.houseOrgIds.includes(orgId);
+  return config.houseOrgIds.includes(orgId);
 }
 
 async function getConnection(orgId) {
@@ -60,15 +62,24 @@ async function sesFor(orgId) {
   if (!orgId || isHouse(orgId)) return null;
   const conn = await getConnection(orgId);
   if (!conn || conn.status !== 'connected') throw Object.assign(new Error(NOT_CONNECTED), { name: 'NotConnectedException' });
-  return { client: clientsFor(conn).ses, configSet: conn.config_set };
+  return { client: clientsFor(conn).ses, configSet: conn.config_set, region: conn.region };
 }
 
-// For the send pre-flight: blocks unconnected companies, warns about the SES sandbox, caps the send rate.
+// For the send pre-flight: blocks unconnected companies, and reads the SES account's live limits (send rate,
+// what's left of the daily quota, sandbox, paused). If they can't be read, the send is still allowed: SES enforces them.
 async function sendingStatus(orgId) {
-  if (config.provider !== 'ses' || isHouse(orgId)) return { house: true };
-  const conn = await getConnection(orgId);
-  if (!conn || conn.status !== 'connected') return { error: NOT_CONNECTED };
-  return { maxSendRate: Number(conn.max_send_rate) || null, sandbox: conn.production_access === false };
+  const house = isHouse(orgId);
+  if (config.provider !== 'ses') return { house };
+  const conn = house ? null : await getConnection(orgId);
+  if (!house && (!conn || conn.status !== 'connected')) return { error: NOT_CONNECTED };
+  const saved = house ? { house } : { house, maxSendRate: Number(conn.max_send_rate) || null, sandbox: conn.production_access === false };
+  if (config.dryRun) return saved;
+  try {
+    return { ...saved, ...await readLimits(house ? require('./mailer').houseSes() : clientsFor(conn).ses) };
+  } catch (err) {
+    console.warn(`[exo-mail] could not read SES limits for company ${orgId}: ${err.name}: ${err.message}`);
+    return { ...saved, limitsUnknown: true };
+  }
 }
 
 function explainAwsError(err) {
@@ -135,7 +146,7 @@ async function save(orgId, patch) {
 
 // Which companies an SNS topic may affect: [orgId] for a customer topic, house companies for ours, null if unknown.
 async function orgsForTopic(topicArn) {
-  if (config.snsTopicArn && topicArn === config.snsTopicArn) return config.houseOrgIds.length ? config.houseOrgIds : ['*'];
+  if (config.snsTopicArn && topicArn === config.snsTopicArn) return config.houseOrgIds;
   const { data } = await db.from('org_aws_connections').select('org_id').eq('sns_topic_arn', topicArn).eq('status', 'connected').maybeSingle();
   return data ? [data.org_id] : null;
 }
