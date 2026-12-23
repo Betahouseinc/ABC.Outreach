@@ -6,27 +6,35 @@ const { verifyClick } = require('../lib/tokens');
 
 const PIXEL = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 
+const OPEN = { flag: 'opened', at: 'open_at', total: 'open_count' };
+const CLICK = { flag: 'clicked', at: 'click_at', total: 'click_count' };
+
+// Marks the recipient's first open / click, then sets the campaign total from the recipient rows. Adding 1 to the
+// old total would lose counts when two people open at once. After writing, count again: whoever writes last has then
+// seen everyone, so the total ends up right.
+async function record(campaignId, recipientId, { flag, at, total }) {
+  const { data: first, error } = await db.from('recipients').update({ [flag]: true, [at]: new Date().toISOString() })
+    .eq('id', recipientId).eq('campaign_id', campaignId).not(flag, 'is', true).select('id');
+  if (error) throw new Error(error.message);
+  if (!first || !first.length) return; // unknown recipient, or already counted
+  let written = null;
+  for (let i = 0; i < 5; i++) {
+    const { count, error: e2 } = await db.from('recipients').select('id', { count: 'exact', head: true })
+      .eq('campaign_id', campaignId).eq(flag, true);
+    if (e2) throw new Error(e2.message);
+    if (count === written) return;
+    const { error: e3 } = await db.from('campaigns').update({ [total]: count }).eq('id', campaignId);
+    if (e3) throw new Error(e3.message);
+    written = count;
+  }
+}
+
+// Tracking must never break the email or the link, so failures are only logged.
+const track = (req, kind) => record(req.params.campaignId, req.params.recipientId, kind)
+  .catch(err => console.error(`[exo-mail] could not record ${kind.flag}: ${err.message}`));
+
 router.get('/open/:campaignId/:recipientId', async (req, res) => {
-  const { campaignId, recipientId } = req.params;
-  try {
-    // Verify campaign exists and get its org_id
-    const { data: campaign } = await db.from('campaigns').select('org_id').eq('id', campaignId).single();
-    if (!campaign) return res.send(PIXEL); // Invalid campaign, return pixel without tracking
-    
-    // Verify recipient belongs to this campaign and org
-    const { data: r } = await db.from('recipients')
-      .select('opened')
-      .eq('id', recipientId)
-      .eq('campaign_id', campaignId)
-      .eq('org_id', campaign.org_id)
-      .single();
-    
-    if (r && !r.opened) {
-      await db.from('recipients').update({ opened: true, open_at: new Date().toISOString() }).eq('id', recipientId).eq('org_id', campaign.org_id);
-      const { data: c } = await db.from('campaigns').select('open_count').eq('id', campaignId).single();
-      await db.from('campaigns').update({ open_count: (c?.open_count || 0) + 1 }).eq('id', campaignId).eq('org_id', campaign.org_id);
-    }
-  } catch (_) {}
+  await track(req, OPEN);
   res.set({ 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' });
   res.send(PIXEL);
 });
@@ -36,26 +44,8 @@ router.get('/click/:campaignId/:recipientId', async (req, res) => {
   const { url, sig } = req.query;
   // Only redirect to links we signed when the email was rendered (no open redirect).
   if (!verifyClick(config.appSecret, campaignId, recipientId, url, sig)) return res.status(400).send('Invalid link');
-  try {
-    // Verify campaign exists and get its org_id
-    const { data: campaign } = await db.from('campaigns').select('org_id').eq('id', campaignId).single();
-    if (!campaign) return res.send('OK'); // Invalid campaign, return OK without tracking
-    
-    // Verify recipient belongs to this campaign and org
-    const { data: r } = await db.from('recipients')
-      .select('clicked')
-      .eq('id', recipientId)
-      .eq('campaign_id', campaignId)
-      .eq('org_id', campaign.org_id)
-      .single();
-    
-    if (r && !r.clicked) {
-      await db.from('recipients').update({ clicked: true, click_at: new Date().toISOString() }).eq('id', recipientId).eq('org_id', campaign.org_id);
-      const { data: c } = await db.from('campaigns').select('click_count').eq('id', campaignId).single();
-      await db.from('campaigns').update({ click_count: (c?.click_count || 0) + 1 }).eq('id', campaignId).eq('org_id', campaign.org_id);
-    }
-  } catch (_) {}
-  res.redirect(url);
+  await track(req, CLICK);
+  res.redirect(url); // also when the campaign has since been deleted: the link in the email still works
 });
 
 module.exports = router;

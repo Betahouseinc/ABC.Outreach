@@ -151,6 +151,7 @@ router.post('/:id/upload-recipients', upload.single('file'), async (req, res) =>
         mx_checked: checkMx,
       },
       no_mx_domains: plan.noMxDomains.slice(0, 50),
+      notice: parsed.notice,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

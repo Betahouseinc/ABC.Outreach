@@ -1,9 +1,9 @@
-// Minimal in-memory stand-in for the Supabase query builder: only what routes/templates.js and the
-// recipient upload in routes/campaigns.js use.
+// Minimal in-memory stand-in for the Supabase query builder: only what the tested routes and lib/store.js use.
+// Like Supabase, a select returns at most 1000 rows.
 function fakeDb(tables) {
   const from = name => {
     const rows = tables[name] || (tables[name] = []);
-    let op = 'select', payload = null, filters = [], wantRows = false, single = null, head = false, slice = null;
+    let op = 'select', payload = null, filters = [], wantRows = false, single = null, head = false, slice = null, sort = null, max = 1000;
     const match = r => filters.every(f => f(r));
     const q = {
       select(cols, opts = {}) { if (op === 'select') head = !!opts.head; else wantRows = true; return q; },
@@ -13,7 +13,10 @@ function fakeDb(tables) {
       eq(k, v) { filters.push(r => r[k] === v); return q; },
       in(k, vs) { filters.push(r => vs.includes(r[k])); return q; },
       neq(k, v) { filters.push(r => r[k] !== v); return q; },
-      order() { return q; },
+      not(k, op, v) { if (op !== 'is') throw new Error(`fakeDb: not(${op}) isn't supported`); filters.push(r => (r[k] ?? null) !== v); return q; },
+      gt(k, v) { filters.push(r => r[k] > v); return q; },
+      order(k) { sort = k; return q; },
+      limit(n) { max = Math.min(n, 1000); return q; },
       range(a, b) { slice = [a, b + 1]; return q; },
       single() { single = 'single'; return q; },
       maybeSingle() { single = 'maybe'; return q; },
@@ -21,7 +24,9 @@ function fakeDb(tables) {
         try {
           let out;
           if (op === 'select') out = rows.filter(match).map(r => ({ ...r }));
+          if (op === 'select' && sort === 'id') out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
           if (op === 'select' && slice) out = out.slice(...slice);
+          if (op === 'select' && !head) out = out.slice(0, max);
           if (op === 'insert') {
             if (payload.some(p => rows.some(r => r.id === p.id))) return resolve({ data: null, error: { message: 'duplicate key' } });
             const now = new Date().toISOString();

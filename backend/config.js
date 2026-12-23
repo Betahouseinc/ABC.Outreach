@@ -18,11 +18,10 @@ module.exports = {
   baseUrl: (process.env.BASE_URL || `http://localhost:${process.env.PORT || 3001}`).replace(/\/$/, ''),
   frontendUrls: (process.env.FRONTEND_URL || 'http://localhost:5173').split(',').map(s => s.trim()).filter(Boolean),
   dryRun: DRY_RUN,
-  provider: (process.env.EMAIL_PROVIDER || 'ses').toLowerCase(),
+  provider: 'ses', // the only one; shown in Settings and /health
   awsRegion: process.env.AWS_REGION || 'ap-southeast-2',
   sesConfigurationSet: process.env.SES_CONFIGURATION_SET || '',
   snsTopicArn: process.env.SNS_TOPIC_ARN || '',
-  resendApiKey: process.env.RESEND_API_KEY || '',
   sendRatePerSec: Number.isFinite(rate) && rate > 0 ? rate : 1,
   appSecret,
   appSecretIsSet: !!process.env.APP_SECRET,

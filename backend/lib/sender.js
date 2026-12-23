@@ -71,7 +71,7 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
 
     const domain = domainOf(campaign.from_email);
     if (!domain) errors.push('The From email address is not valid.');
-    else if (config.provider === 'ses' && !domainAllowed(domain, await store.verifiedDomains(orgId))) {
+    else if (!domainAllowed(domain, await store.verifiedDomains(orgId))) {
       errors.push(`${domain} is not a verified sending domain. Add it in Settings → Sending domains and click Verify.`);
     }
 
@@ -109,11 +109,12 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     const pf = await preflight(orgId, campaign);
     const { pending, suppressed } = await store.countSuppressedPending(campaign.id, orgId);
     const willSend = pending - suppressed;
-    const overQuota = quotaWarning(pf.remaining, campaign, await store.countPending(campaign.id, orgId) - suppressed);
+    const overQuota = quotaWarning(pf.remaining, campaign, willSend);
     if (overQuota) pf.warnings.push(overQuota);
     let preview = null;
     if (pf.sample) {
-      const email = renderEmail({ campaign, recipient: pf.sample, org: pf.org, businessAddress: pf.businessAddress, baseUrl: config.baseUrl, secret: config.appSecret });
+      // No recipient id = no tracking: looking at the preview must not count as this person opening the email.
+      const email = renderEmail({ campaign, recipient: { ...pf.sample, id: undefined }, org: pf.org, businessAddress: pf.businessAddress, baseUrl: config.baseUrl, secret: config.appSecret });
       preview = { to: pf.sample.email, subject: email.subject, html: email.html, text: email.text };
     } else {
       pf.errors.push('This campaign has no recipients yet.');

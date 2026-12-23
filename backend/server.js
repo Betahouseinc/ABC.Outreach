@@ -5,6 +5,7 @@ const config = require('./config');
 const requireAuth = require('./authMiddleware');
 const orgMiddleware = require('./orgMiddleware');
 const { securityHeaders, rateLimit } = require('./lib/security');
+const { apiErrors } = require('./lib/apiErrors');
 
 const app = express();
 // Behind Caddy on the same server: trust only its X-Forwarded-For, so clients can't spoof their IP.
@@ -42,10 +43,11 @@ api.use('/campaigns', requireAuth, orgMiddleware, sendRoutes);
 api.use('/campaigns', requireAuth, orgMiddleware, require('./routes/sequence'));
 api.use('/settings', requireAuth, orgMiddleware, require('./routes/settings'));
 api.use('/admin', requireAuth, orgMiddleware, require('./routes/admin'));
+api.use(apiErrors);
 app.use('/api', api);
 
 if (require.main === module) {
-  if (config.provider === 'ses' && !config.houseOrgIds.length) {
+  if (!config.houseOrgIds.length) {
     console.warn('[exo-mail] HOUSE_ORG_IDS is empty: no company can send through this server\'s own SES account.');
   }
   // HOST=127.0.0.1 on the server so only Caddy can reach the app port.

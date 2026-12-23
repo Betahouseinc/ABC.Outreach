@@ -96,7 +96,7 @@ aws lightsail put-instance-public-ports --instance-name exomail-api \
 
 Settings live in `/opt/exomail/.env` (owner `exomail`, mode 600): `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`,
 `APP_SECRET` (set once, never change — it signs unsubscribe links), `BASE_URL=https://exomail.exommerce.online`,
-`FRONTEND_URL` (Vercel URL(s), comma-separated, no trailing slash), `ADMIN_EMAILS`, `EMAIL_PROVIDER=ses`,
+`FRONTEND_URL` (Vercel URL(s), comma-separated, no trailing slash), `ADMIN_EMAILS`, 
 `AWS_REGION=ap-southeast-2`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (IAM user `exomail-sender`),
 `SES_CONFIGURATION_SET=exomail-default`, `SNS_TOPIC_ARN`, `DEFAULT_BUSINESS_ADDRESS` (house companies only: customer
 companies must set their own address in Settings), `HOUSE_ORG_IDS` (our own company ids, comma-separated; only these send through
@@ -154,7 +154,7 @@ See `docs/DELIVERABILITY.md` for DNS (SPF, DKIM, DMARC), the sending-domain reco
   A follow-up only sends after a person approves it, and never to anyone who replied (Mark as replied), bounced,
   complained or unsubscribed.
 * **Links** get `utm_source=exomail&utm_medium=email&utm_campaign=<campaign slug>` (toggle per campaign).
-* **CSV import:** emails lowercased and trimmed; invalid, duplicate (in the file or the campaign), suppressed and
+* **CSV import:** up to 10 MB; a file with no header row is read as people only, with columns `{{column_1}}`, `{{column_2}}`, …; emails lowercased and trimmed; invalid, duplicate (in the file or the campaign), suppressed and
   already-contacted (in another campaign that has gone out) addresses are skipped; optional MX check per domain.
 * Recipient statuses: pending, sent, delivered, soft_bounced, bounced, complained, unsubscribed, replied,
   suppressed, failed, cancelled; opened / clicked are separate flags.
