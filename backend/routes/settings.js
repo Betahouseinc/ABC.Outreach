@@ -7,6 +7,7 @@ const mailer = require('../lib/mailer');
 const { requireAdmin, isAdminUser } = require('../adminMiddleware');
 const { EMAIL_RE } = require('../lib/csv');
 const accounts = require('../lib/awsAccounts');
+const { recordsFor, checkRecords } = require('../lib/domainRecords');
 
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
@@ -129,6 +130,24 @@ router.post('/domains/:id/verify', async (req, res) => {
   const { data, error } = await db.from('sender_domains').update(patch).eq('id', row.id).select().single();
   if (error) return res.status(500).json({ error: error.message });
   res.json({ ...data, note: s.note || (s.exists ? null : 'This domain is not set up in your Amazon SES account yet. Create it under SES → Identities, add the DNS records, then Verify again.') });
+});
+
+// The DNS records this domain needs (from its SES identity), each checked against public DNS. Changes nothing.
+router.get('/domains/:id/records', async (req, res) => {
+  const { data: row } = await db.from('sender_domains').select('*').eq('id', req.params.id).eq('org_id', req.orgId).maybeSingle();
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  try {
+    const s = await mailer.getDomainStatus(row.domain, req.orgId);
+    res.json({
+      domain: row.domain,
+      in_ses: s.exists,
+      region: s.region || null,
+      mail_from_domain: s.mailFromDomain || null,
+      records: await checkRecords(row.domain, recordsFor(row.domain, s)),
+    });
+  } catch (err) {
+    res.status(502).json({ error: err.name === 'NotConnectedException' ? err.message : `Could not reach SES: ${err.message}` });
+  }
 });
 
 router.delete('/domains/:id', requireAdmin, async (req, res) => {

@@ -54,12 +54,15 @@ aws sesv2 create-configuration-set-event-destination --configuration-set-name ex
   \"SnsDestination\":{\"TopicArn\":\"$TOPIC\"}}"
 ```
 
-IAM user for the backend — send-only:
+IAM user for the backend — send, and read sending status:
 
 ```json
 { "Version": "2012-10-17", "Statement": [{ "Effect": "Allow",
-  "Action": ["ses:SendEmail", "ses:SendRawEmail", "ses:GetEmailIdentity"], "Resource": "*" }] }
+  "Action": ["ses:SendEmail", "ses:SendRawEmail", "ses:GetEmailIdentity", "ses:GetAccount"], "Resource": "*" }] }
 ```
+
+`ses:GetAccount` reads the daily quota and send rate before a send. Without it, sending still works, but Test run warns
+that the quota wasn't checked.
 
 ### Production access request (use case)
 
@@ -96,7 +99,8 @@ Settings live in `/opt/exomail/.env` (owner `exomail`, mode 600): `SUPABASE_URL`
 `FRONTEND_URL` (Vercel URL(s), comma-separated, no trailing slash), `ADMIN_EMAILS`, `EMAIL_PROVIDER=ses`,
 `AWS_REGION=ap-southeast-2`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (IAM user `exomail-sender`),
 `SES_CONFIGURATION_SET=exomail-default`, `SNS_TOPIC_ARN`, `DEFAULT_BUSINESS_ADDRESS` (house companies only: customer
-companies must set their own address in Settings), `HOUSE_ORG_IDS` (our own company ids, comma-separated; empty = every company is house),
+companies must set their own address in Settings), `HOUSE_ORG_IDS` (our own company ids, comma-separated; only these send through
+our SES account. Empty = none, so every company must connect its own),
 `EMAIL_DRY_RUN=true` (until testing is done), `SEND_RATE_PER_SEC=1` (sandbox; raise to ≤ SES max send rate after approval).
 After editing it: `sudo systemctl restart exomail`.
 
@@ -114,6 +118,9 @@ Run one instance only (the send loop runs in-process).
 
 The backend confirms the SNS subscription itself and only accepts signed messages from `SNS_TOPIC_ARN`.
 
+Customer domains: Settings → Sending domains → **DNS records** lists what each domain needs. The guide to send customers
+is [docs/domain-setup.md](docs/domain-setup.md).
+
 ## 4. Frontend (Vercel)
 
 Env: `VITE_API_URL=https://exomail.exommerce.online`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
@@ -130,9 +137,11 @@ Env: `VITE_API_URL=https://exomail.exommerce.online`, `VITE_SUPABASE_URL`, `VITE
 See `docs/DELIVERABILITY.md` for DNS (SPF, DKIM, DMARC), the sending-domain recommendation and the warm-up plan.
 
 * **Send** refuses while `EMAIL_DRY_RUN` is on, and when: no business address, no "why you're receiving this" line,
-  From domain not verified, merge tags with no value (in any email of the sequence), or `APP_SECRET` unset.
+  From domain not verified, merge tags with no value (in any email of the sequence), `APP_SECRET` unset, or Amazon
+  SES has paused the account or has no daily quota left. If a campaign will try to send more in 24 h than SES has left,
+  it starts with a warning, then pauses at the SES limit.
 * **Limits per campaign:** max emails per 24 h (default 50), per minute (default 2), and a random gap between sends
-  (default 20–60 s). `SEND_RATE_PER_SEC` is a server-wide floor on top. When the daily limit is reached the campaign
+  (default 20–60 s). `SEND_RATE_PER_SEC`, or the SES account's own maximum if lower, caps every campaign on top. When the daily limit is reached the campaign
   goes to **waiting** and carries on by itself at `next_send_at` (the scheduler re-runs every pre-flight check first
   and pauses the campaign if one fails). Suppressed addresses are skipped at import and again before every send.
 * **Pause / Resume / Cancel** at any time: the send loop re-reads the campaign before every email. Throttling errors

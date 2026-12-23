@@ -105,7 +105,7 @@ export default function CampaignDetail() {
     const d = await r.json();
     setSending(false);
     if (!r.ok) { setMsg(d.error); return; }
-    setMsg(`✓ Sending started: ${d.total.toLocaleString()} pending recipients`);
+    setMsg(`✓ Sending started: ${d.total.toLocaleString()} pending recipients.${d.warning ? ` ${d.warning}` : ''}`);
     load(); loadProgress();
   };
 

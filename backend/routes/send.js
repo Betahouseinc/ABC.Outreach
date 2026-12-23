@@ -23,7 +23,7 @@ router.post('/:id/send', async (req, res) => {
     const out = await sender.startCampaign(req.orgId, campaign);
     if (out.status !== 200) return res.status(out.status).json({ error: out.error, errors: out.errors });
     out.done.catch(err => console.error(`[exo-mail] send loop crashed for ${campaign.id}:`, err));
-    res.json({ message: 'Sending started', total: out.pending, dailyLimit: campaign.daily_limit });
+    res.json({ message: 'Sending started', total: out.pending, dailyLimit: campaign.daily_limit, warning: out.warning });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

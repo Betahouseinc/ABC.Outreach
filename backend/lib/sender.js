@@ -38,6 +38,14 @@ function domainAllowed(domain, verified) {
   return false;
 }
 
+// More to send in the next 24 hours (the campaign's own daily limit counts) than SES will accept: it can still
+// start, and pauses itself when SES says stop.
+function quotaWarning(remaining, campaign, pending) {
+  const toSend = Math.min(pending, throttleOf(campaign).daily);
+  if (remaining === undefined || remaining === 0 || toSend <= remaining) return null;
+  return `Amazon SES will accept about ${remaining.toLocaleString('en-US')} more emails in the current 24 hours, and this campaign will try to send ${toSend.toLocaleString('en-US')} in that time. It will pause when the limit is reached. Click Resume sending the next day to send the rest.`;
+}
+
 // accounts (optional): lib/awsAccounts — per-company SES connection status. Without it, every company is "house".
 function createSender({ store, mailer, config, accounts = null, sleep = ms => new Promise(r => setTimeout(r, ms)), log = console, now = () => Date.now(), random = Math.random }) {
 
@@ -46,7 +54,7 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     const errors = [];
     const warnings = [];
     const org = await store.getOrg(orgId);
-    // Customer companies send through their own SES account (never ours), at no more than its rate limit.
+    // Customer companies send through their own SES account (never ours). Nobody sends faster than their account allows.
     const acct = accounts ? await accounts.sendingStatus(orgId) : { house: true };
 
     // Every email must carry the sender's own postal address. Only our own (house) companies may fall back to
@@ -55,6 +63,10 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     if (!businessAddress) errors.push('Add your business postal address in Settings. It goes in every email footer.');
     if (acct.error) errors.push(acct.error);
     if (acct.sandbox) warnings.push('Your Amazon SES account is in the sandbox, so it can only send to addresses verified in SES. Request production access in the SES console.');
+    if (acct.sendingPaused) errors.push('Amazon SES has paused sending for this account. Open the SES console → Account dashboard to see why.');
+    else if (acct.remaining === 0) errors.push(`The Amazon SES limit of ${acct.dailyLimit.toLocaleString('en-US')} emails in 24 hours has been reached. Try again later: it frees up as earlier sends pass 24 hours.`);
+    if (acct.underReview) warnings.push('Amazon SES has this account under review because of bounces or complaints. Sending more to a poor list can get it paused.');
+    if (acct.limitsUnknown) warnings.push("Couldn't read the Amazon SES limits, so this campaign wasn't checked against the daily quota.");
     const rate = Math.min(config.sendRatePerSec, acct.maxSendRate || Infinity);
 
     const domain = domainOf(campaign.from_email);
@@ -79,7 +91,7 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
 
     if (!config.appSecretIsSet) (config.dryRun ? warnings : errors).push('APP_SECRET is not set on the server, so unsubscribe links would stop working after a restart.');
     if (config.dryRun) warnings.push('Test mode is on: nothing will actually be sent.');
-    return { errors, warnings, org, businessAddress, sample, rate, steps };
+    return { errors, warnings, org, businessAddress, sample, rate, steps, remaining: acct.remaining };
   }
 
   // How long the first email takes to reach everyone at this campaign's limits.
@@ -97,6 +109,8 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     const pf = await preflight(orgId, campaign);
     const { pending, suppressed } = await store.countSuppressedPending(campaign.id, orgId);
     const willSend = pending - suppressed;
+    const overQuota = quotaWarning(pf.remaining, campaign, await store.countPending(campaign.id, orgId) - suppressed);
+    if (overQuota) pf.warnings.push(overQuota);
     let preview = null;
     if (pf.sample) {
       const email = renderEmail({ campaign, recipient: pf.sample, org: pf.org, businessAddress: pf.businessAddress, baseUrl: config.baseUrl, secret: config.appSecret });
@@ -289,13 +303,13 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     if (!['draft', 'paused'].includes(campaign.status)) return { status: 400, error: `Campaign is ${campaign.status}` };
     const pf = await preflight(orgId, campaign);
     if (pf.errors.length) return { status: 400, error: pf.errors.join(' '), errors: pf.errors };
-    const { pending } = await store.countSuppressedPending(campaign.id, orgId);
+    const pending = await store.countPending(campaign.id, orgId);
     const approved = pf.steps.filter(s => s.approved_at);
     if (!pending && !(await store.nextDueAt(campaign.id, orgId, approved, new Date(now())))) return { status: 400, error: 'Nothing left to send' };
     if (stillStopping(campaign.id)) return { status: 409, error: 'This campaign is still stopping. Try again in a few seconds.' };
     const started = await claimAndStart(orgId, campaign, pf, ['draft', 'paused']);
     if (!started) return { status: 409, error: 'Campaign is already sending' };
-    return { status: 200, pending, done: started.done };
+    return { status: 200, pending, warning: quotaWarning(pf.remaining, campaign, pending), done: started.done };
   }
 
   // Called by the scheduler for a "waiting" campaign whose next_send_at has come. Re-checks everything first.
