@@ -279,6 +279,7 @@ function createBilling({ db, config, razorpay = null, now = () => Date.now(), lo
   }
 
   // The last paid month of each company that hasn't arranged the next one and will have to stop sending within a week.
+  // founding_ended: it was on the founding price and can't buy another month at it.
   async function endingSoon() {
     if (!enforced) return [];
     const { data, error } = await db.from('billing_orders').select('*').eq('status', 'paid').eq('test_mode', testMode)
@@ -290,7 +291,7 @@ function createBilling({ db, config, razorpay = null, now = () => Date.now(), lo
       await checkOpenOrders(o.org_id).catch(err => log.error(`[exo-mail] could not check the orders for company ${o.org_id}: ${err.message}`));
       const row = await getRow(o.org_id);
       if (row.comped || RUNNING.includes(row.status) || Date.parse(row.paid_until) !== Date.parse(o.period_end)) continue;
-      out.push(o);
+      out.push({ ...o, founding_ended: o.plan === 'founding' && !foundingOpen(row, await orgCreatedAt(o.org_id)) });
     }
     return out;
   }

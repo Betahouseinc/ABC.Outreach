@@ -112,3 +112,25 @@ test('the email escapes the company name and says what happens', () => {
   assert.match(m.text, /https:\/\/app\.test\/billing/);
   assert.match(m.text, /Nothing is deleted/);
 });
+
+test('the last founding month says the price has ended; earlier ones do not', async () => {
+  const run = async payments => {
+    const s = setup();
+    const month = n => new Date(Date.UTC(2027, n, 24, 10)).toISOString(); // 0 = the month setup() ends in
+    s.tables.billing_orders.splice(0, 1, ...Array.from({ length: payments }, (_, i) =>
+      s.order(`order_${i}`, 'o1', month(i - payments), month(i + 1 - payments), { plan: 'founding', amount: 129900 })));
+    assert.equal(await s.at(3 * DAY), 1);
+    return s.sent[0];
+  };
+  const last = await run(12);
+  for (const body of [last.text, last.html]) {
+    assert.match(body, /last month at the founding price/);
+    assert.match(body, /choose another plan/);
+    assert.doesNotMatch(body, /pay for another month/i);
+  }
+  const earlier = await run(11);
+  for (const body of [earlier.text, earlier.html]) {
+    assert.match(body, /pay for another month/i);
+    assert.doesNotMatch(body, /founding price/);
+  }
+});

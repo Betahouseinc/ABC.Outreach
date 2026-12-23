@@ -8,17 +8,21 @@ const SUPPORT = 'info@exommerce.online';
 // One-time payments are taken in rupees, so dates are shown in Indian time.
 const dateOf = iso => new Date(iso).toLocaleDateString('en-US', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
 
-function reminderEmail({ company, plan, paidUntil, lastDay, link }) {
+function reminderEmail({ company, plan, paidUntil, lastDay, link, foundingEnded = false }) {
   const date = dateOf(paidUntil);
   const planName = PLANS[plan] ? PLANS[plan].name : 'eXoMail';
+  const next = foundingEnded
+    ? "This is your last month at the founding price. To keep sending, choose another plan. It starts when this month ends, so you don't lose any days by paying now"
+    : "To keep sending, pay for another month. It starts when this one ends, so you don't lose any days by paying now";
+  const button = foundingEnded ? 'Choose a plan' : 'Pay for another month';
   return {
     subject: lastDay ? 'Your eXoMail plan ends in less than a day' : `Your eXoMail plan ends on ${date}`,
     html: `<p>Hi,</p><p>The ${escapeHtml(planName)} plan for <strong>${escapeHtml(company)}</strong> is paid until <strong>${date}</strong>. It doesn't renew by itself.</p>
-<p>To keep sending, pay for another month. It starts when this one ends, so you don't lose any days by paying now.</p>
-<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#087A32;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none">Pay for another month</a></p>
+<p>${next}.</p>
+<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#087A32;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none">${button}</a></p>
 <p>If you don't, sending stops when the plan ends and unfinished campaigns pause. Nothing is deleted.</p>
 <p style="color:#666;font-size:13px">You're getting this because you're an admin of ${escapeHtml(company)} on eXoMail. Questions? Email <a href="mailto:${SUPPORT}">${SUPPORT}</a>.</p>`,
-    text: `The ${planName} plan for ${company} is paid until ${date}. It doesn't renew by itself.\n\nTo keep sending, pay for another month. It starts when this one ends, so you don't lose any days by paying now:\n${link}\n\nIf you don't, sending stops when the plan ends and unfinished campaigns pause. Nothing is deleted.\n\nYou're getting this because you're an admin of ${company} on eXoMail. Questions? Email ${SUPPORT}.`,
+    text: `The ${planName} plan for ${company} is paid until ${date}. It doesn't renew by itself.\n\n${next}:\n${link}\n\nIf you don't, sending stops when the plan ends and unfinished campaigns pause. Nothing is deleted.\n\nYou're getting this because you're an admin of ${company} on eXoMail. Questions? Email ${SUPPORT}.`,
   };
 }
 
@@ -53,7 +57,7 @@ function createReminders({ db, billing, mailer, config, intervalMs = 60 * 60_000
     if (claim.error) throw new Error(claim.error.message);
     if (!claim.data.length) return false;
 
-    const message = reminderEmail({ company: org.data.name, plan: order.plan, paidUntil: order.period_end, lastDay, link: `${config.frontendUrls[0]}/billing` });
+    const message = reminderEmail({ company: org.data.name, plan: order.plan, paidUntil: order.period_end, lastDay, foundingEnded: order.founding_ended, link: `${config.frontendUrls[0]}/billing` });
     let sent = 0;
     for (const to of emails) {
       try {
