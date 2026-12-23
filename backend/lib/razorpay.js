@@ -1,5 +1,5 @@
-// Minimal Razorpay client: the few Subscriptions calls we use, plus the two signature checks.
-// https://razorpay.com/docs/api/payments/subscriptions/
+// Minimal Razorpay client: the few Subscriptions and Orders calls we use, plus the signature checks.
+// https://razorpay.com/docs/api/payments/subscriptions/ and https://razorpay.com/docs/api/orders/
 const crypto = require('crypto');
 
 const API = 'https://api.razorpay.com/v1';
@@ -22,6 +22,11 @@ function verifyWebhook(rawBody, signature, secret) {
 // subscriptionId must come from our database, not from the browser.
 function verifyCheckout({ paymentId, subscriptionId, signature }, keySecret) {
   return !!paymentId && !!subscriptionId && !!signature && safeEqual(signature, hmacHex(keySecret, `${paymentId}|${subscriptionId}`));
+}
+
+// The same check for a one-time order. Razorpay signs these the other way round: order first, then payment.
+function verifyOrder({ orderId, paymentId, signature }, keySecret) {
+  return !!orderId && !!paymentId && !!signature && safeEqual(signature, hmacHex(keySecret, `${orderId}|${paymentId}`));
 }
 
 function createRazorpay({ keyId, keySecret, fetchFn = fetch }) {
@@ -47,9 +52,13 @@ function createRazorpay({ keyId, keySecret, fetchFn = fetch }) {
     createSubscription: body => call('POST', '/subscriptions', body),
     getSubscription: id => call('GET', sub(id)),
     cancelSubscription: (id, atPeriodEnd) => call('POST', `${sub(id)}/cancel`, { cancel_at_cycle_end: !!atPeriodEnd }),
+    createOrder: body => call('POST', '/orders', body),
+    getOrder: id => call('GET', `/orders/${encodeURIComponent(id)}`),
+    getPayment: id => call('GET', `/payments/${encodeURIComponent(id)}`),
+    capturePayment: (id, amount, currency) => call('POST', `/payments/${encodeURIComponent(id)}/capture`, { amount, currency }),
     listPlans: () => call('GET', '/plans?count=100'),
     createPlan: body => call('POST', '/plans', body),
   };
 }
 
-module.exports = { createRazorpay, verifyWebhook, verifyCheckout, hmacHex };
+module.exports = { createRazorpay, verifyWebhook, verifyCheckout, verifyOrder, hmacHex };

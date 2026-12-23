@@ -50,6 +50,8 @@ function CurrentPlan({ b, isAdmin, busy, onCancel }) {
   else if (next) { badge = ['badge-sent', 'Active']; text = `Paid until ${date(b.paid_until)}. ${nameOf(next)} starts after that.`; }
   else if (b.paid && b.cancel_at_period_end) { badge = ['badge-waiting', 'Ending']; text = `Cancelled. You can keep sending until ${date(b.paid_until)}.`; }
   else if (b.paid && b.status === 'active') { badge = ['badge-sent', 'Active']; text = `Next payment on ${date(b.paid_until)}.`; }
+  else if (b.paid && b.one_time) { badge = ['badge-sent', 'Active']; text = `Paid until ${date(b.paid_until)}. It doesn't renew by itself: ${b.can_pay ? 'pay for the next month below.' : 'you can pay for the next month here in the last 7 days.'}`; }
+  else if (b.one_time && b.paid_until) { badge = ['badge-failed', 'Ended']; text = `Your paid month ended on ${date(b.paid_until)}. Nothing has been deleted. Pay for another month below.`; }
   else if (b.paid) { badge = ['badge-waiting', 'Ending']; text = `Your plan ends on ${date(b.paid_until)}. Choose the next one below; its first payment is taken when this one ends.`; }
   const canCancel = isAdmin && b.running && !b.cancel_at_period_end && !b.comped;
 
@@ -82,33 +84,37 @@ export default function Billing({ settings, onChange }) {
 
   // Razorpay can take a few seconds to mark a new plan active.
   const waitUntilActive = async (d) => {
-    for (let i = 0; i < 10 && !d.running; i++) {
+    const active = () => (b.one_time ? d.paid && d.paid_until !== b.paid_until : d.running);
+    for (let i = 0; i < 10 && !active(); i++) {
       await new Promise(r => setTimeout(r, 2000));
       d = await call('');
     }
     show(d);
-    setMsg(d.running ? 'Payment received. Your plan is active.' : 'Payment received. Your plan will show as active here in a few minutes.');
+    setError('');
+    setMsg(active() ? 'Payment received. Your plan is active.' : 'Payment received. Your plan will show as active here in a few minutes.');
     onChange?.();
   };
 
   const pay = async (plan) => {
     setError(''); setMsg(''); setBusy(plan.key);
     try {
-      const [co] = await Promise.all([call('/checkout', post({ plan: plan.key, currency })), loadCheckout()]);
+      const [co] = await Promise.all([call(b.one_time ? '/create-order' : '/checkout', post({ plan: plan.key, currency })), loadCheckout()]);
       const rzp = new window.Razorpay({
         key: co.key_id,
-        subscription_id: co.subscription_id,
+        ...(b.one_time ? { order_id: co.order_id, amount: co.amount, currency: co.currency } : { subscription_id: co.subscription_id }),
         name: 'eXoMail',
-        description: `${plan.name}, ${money(plan.price[currency], currency)} a month`,
+        description: b.one_time ? `${plan.name}, one month` : `${plan.name}, ${money(plan.price[currency], currency)} a month`,
         prefill: { email: session?.user?.email || '' },
         theme: { color: '#087A32' },
         handler: r => {
           setBusy('confirm');
-          call('/confirm', post({ razorpay_payment_id: r.razorpay_payment_id, razorpay_signature: r.razorpay_signature }))
+          call(b.one_time ? '/verify-payment' : '/confirm', post({ razorpay_order_id: r.razorpay_order_id, razorpay_payment_id: r.razorpay_payment_id, razorpay_signature: r.razorpay_signature }))
             .then(waitUntilActive).catch(e => setError(e.message)).finally(() => setBusy(''));
         },
         modal: { ondismiss: () => setBusy('') },
       });
+      // Razorpay's window stays open so the customer can try again; this is what they see if they close it.
+      rzp.on('payment.failed', r => setError(r.error?.description || "The payment didn't go through. Try again or use another card."));
       rzp.open();
     } catch (e) {
       setError(e.message); setBusy('');
@@ -131,7 +137,7 @@ export default function Billing({ settings, onChange }) {
   if (!b) return error ? <div className="alert alert-danger" role="alert">{error}</div> : <p style={{ color: 'var(--text2)', padding: 20 }}>Loading…</p>;
 
   const picked = params.get('plan') || b.chosen_plan;
-  const canChoose = b.enabled && !b.running && !b.comped;
+  const canChoose = b.enabled && !b.running && !b.comped && b.can_pay;
 
   return (
     <div style={{ maxWidth: 980 }}>
@@ -170,7 +176,7 @@ export default function Billing({ settings, onChange }) {
                   <div key={p.key} className={`card plan-card${p.key === picked ? ' picked' : ''}`}>
                     <h3>{p.name}</h3>
                     {p.key === picked && <span className="badge plan-pick">Your choice</span>}
-                    <p className="plan-price">{money(p.price[currency], currency)} <small>/ month</small></p>
+                    <p className="plan-price">{money(p.price[currency], currency)} <small>{b.one_time ? 'for one month' : '/ month'}</small></p>
                     <ul>
                       <li>{p.domains === 1 ? '1 sending domain' : `Up to ${p.domains} sending domains`}</li>
                       {INCLUDES[p.key]?.map(x => <li key={x}>{x}</li>)}
@@ -184,7 +190,10 @@ export default function Billing({ settings, onChange }) {
                 ))}
               </div>
               <p style={{ fontSize: 13, color: 'var(--text2)', marginTop: 14 }}>
-                Renews every month until you cancel, and you can cancel here at any time. The founding price ends after 12 payments and never moves you to a higher price by itself. Payments are handled by Razorpay; eXoMail never sees your card details.
+                {b.one_time
+                  ? 'Each payment covers one month and nothing renews by itself. The founding price is for up to 12 payments. '
+                  : 'Renews every month until you cancel, and you can cancel here at any time. The founding price ends after 12 payments and never moves you to a higher price by itself. '}
+                Payments are handled by Razorpay; eXoMail never sees your card details.
               </p>
             </section>
           )}

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createBilling } = require('../lib/billing');
 const { createRazorpay, hmacHex, verifyWebhook } = require('../lib/razorpay');
-const { parsePlanIds } = require('../lib/plans');
+const { parsePlanIds, parseCurrencies } = require('../lib/plans');
 const { signSignup, verifySignup } = require('../lib/tokens');
 const { createSender } = require('../lib/sender');
 const { fakeDb } = require('./fakeSupabase');
@@ -13,14 +13,14 @@ const DAY = 86_400_000;
 const PLAN_IDS = 'founding_usd:plan_fu,founding_inr:plan_fi,starter_usd:plan_su,starter_inr:plan_si,agency_usd:plan_au,agency_inr:plan_ai';
 const quiet = () => { const lines = []; return { lines, error: m => lines.push(m) }; };
 
-function setup({ required = true, keyId = 'rzp_test_1', house = [], created = '2026-12-24T00:00:00Z', at = '2026-12-24T10:00:00Z', plans = PLAN_IDS } = {}) {
+function setup({ required = true, keyId = 'rzp_test_1', house = [], created = '2026-12-24T00:00:00Z', at = '2026-12-24T10:00:00Z', plans = PLAN_IDS, oneTime = '' } = {}) {
   const t = { now: Date.parse(at) };
-  const tables = { organizations: [{ id: 'o1', name: 'Acme', created_at: created }], org_billing: [], sender_domains: [] };
+  const tables = { organizations: [{ id: 'o1', name: 'Acme', created_at: created }], org_billing: [], billing_orders: [], sender_domains: [] };
   const rz = fakeRazorpay({ now: () => t.now });
   const log = quiet();
-  const make = key => createBilling({
+  const make = (key, planText = plans) => createBilling({
     db: fakeDb(tables), razorpay: rz, now: () => t.now, log,
-    config: { houseOrgIds: house, billingRequired: required, razorpay: { keyId: key, keySecret: 'secret', webhookSecret: 'hook', planIds: parsePlanIds(plans) } },
+    config: { houseOrgIds: house, billingRequired: required, razorpay: { keyId: key, keySecret: 'secret', webhookSecret: 'hook', planIds: parsePlanIds(planText), oneTime: parseCurrencies(oneTime) } },
   });
   const billing = make(keyId);
   const row = () => tables.org_billing.find(r => r.org_id === 'o1');
@@ -34,7 +34,19 @@ function setup({ required = true, keyId = 'rzp_test_1', house = [], created = '2
     await hook(subscription_id);
     return subscription_id;
   };
-  return { t, tables, rz, log, billing, make, row, hook, buy };
+  const orderHook = (orderId, paymentId, b = billing) => {
+    const body = Buffer.from(JSON.stringify({ event: 'order.paid', payload: { order: { entity: { id: orderId } }, payment: { entity: { id: paymentId, order_id: orderId } } } }));
+    return b.handleWebhook(body, hmacHex('hook', body));
+  };
+  const verify = (orderId, paymentId, signature = hmacHex('secret', `${orderId}|${paymentId}`), org = 'o1') => billing.confirmOrder(org, { orderId, paymentId, signature });
+  let n = 0;
+  const payMonth = async (plan, currency = 'INR') => {
+    const { order_id } = await billing.startOrder('o1', { plan, currency });
+    const payment = `pay_${++n}`;
+    rz.payOrder(order_id, payment);
+    return { order_id, payment, view: await verify(order_id, payment) };
+  };
+  return { t, tables, rz, log, billing, make, row, hook, buy, orderHook, verify, payMonth };
 }
 
 test('nobody needs a plan until billing is required and set up', async () => {
@@ -253,6 +265,126 @@ test('sign-up carries the chosen plan, and unknown plans are ignored', async () 
   assert.equal((await s.billing.view('o1')).chosen_plan, 'agency');
   await s.billing.rememberChoice('o1', 'free-forever');
   assert.equal(s.row().chosen_plan, 'agency');
+});
+
+// ---- One month at a time (Razorpay Orders) ----
+
+const monthly = opts => setup({ plans: '', oneTime: 'INR,USD', ...opts });
+
+test('one-time: off unless switched on, and only in the currencies listed', async () => {
+  await assert.rejects(setup().billing.startOrder('o1', { plan: 'starter', currency: 'INR' }), /not switched on/);
+  const s = monthly({ oneTime: 'inr, eur' });
+  const view = await s.billing.view('o1');
+  assert.deepEqual([view.one_time, view.can_pay, view.currencies], [true, true, ['INR']]);
+  await assert.rejects(s.billing.startOrder('o1', { plan: 'starter', currency: 'USD' }), /Choose one of the plans/);
+  await assert.rejects(s.billing.startOrder('o1', { plan: 'constructor', currency: 'INR' }), /Choose one of the plans/);
+  await assert.rejects(s.billing.startCheckout('o1', { plan: 'starter', currency: 'INR' }), /not switched on/);
+});
+
+test('one-time: our price is charged, and paying turns sending on for one month', async () => {
+  const s = monthly();
+  assert.match(await s.billing.sendError('o1'), /Choose a plan/);
+  const co = await s.billing.startOrder('o1', { plan: 'starter', currency: 'INR', amount: 100 });
+  assert.deepEqual(co, { key_id: 'rzp_test_1', order_id: 'order_1', amount: 249900, currency: 'INR' });
+  const [, body] = s.rz.calls.find(c => c[0] === 'order');
+  assert.equal(body.amount, 249900);
+  assert.ok(body.receipt.length <= 40);
+  assert.match(await s.billing.sendError('o1'), /Choose a plan/, 'opening the window is not paying');
+
+  s.rz.payOrder('order_1', 'pay_1');
+  const view = await s.verify('order_1', 'pay_1');
+  assert.deepEqual([view.paid, view.plan, view.paid_until, view.can_pay, view.running], [true, 'starter', '2027-01-24T10:00:00.000Z', false, false]);
+  assert.equal(await s.billing.sendError('o1'), null);
+  assert.equal(await s.billing.domainLimit('o1'), 2);
+  s.t.now = Date.parse('2027-01-24T10:00:01Z');
+  assert.match(await s.billing.sendError('o1'), /paid month has ended/);
+});
+
+test('one-time: a wrong signature, missing details, an unpaid order or another company\'s order gives nothing', async () => {
+  const s = monthly();
+  await s.billing.startOrder('o1', { plan: 'starter', currency: 'INR' });
+  await assert.rejects(s.verify('order_1', 'pay_1', 'forged'), /couldn't confirm/);
+  await assert.rejects(s.verify('order_1', 'pay_1', hmacHex('secret', 'pay_1|order_1')), /couldn't confirm/, 'the subscription order of fields is not valid here');
+  await assert.rejects(s.verify('order_1', ''), /details are missing/);
+  await assert.rejects(s.verify('order_1', { x: 1 }), /details are missing/);
+  s.rz.payments.pay_1 = { id: 'pay_1', order_id: 'order_1', status: 'failed' };
+  assert.equal((await s.verify('order_1', 'pay_1')).paid, false, 'Razorpay does not say it is paid');
+  s.rz.payOrder('order_1', 'pay_1');
+  s.tables.organizations.push({ id: 'o2', name: 'Other', created_at: '2026-12-24T00:00:00Z' });
+  await assert.rejects(s.verify('order_1', 'pay_1', undefined, 'o2'), /couldn't confirm/);
+});
+
+test('one-time: the page, the webhook and repeats of both give one month, not several', async () => {
+  const s = monthly();
+  const { order_id, payment } = await s.payMonth('starter');
+  await s.orderHook(order_id, payment);
+  await s.verify(order_id, payment);
+  await s.orderHook(order_id, payment);
+  assert.equal((await s.billing.view('o1')).paid_until, '2027-01-24T10:00:00.000Z');
+  assert.equal(await s.orderHook('order_someone_elses', 'pay_x'), true, 'orders from another product on the account are ignored');
+});
+
+test('one-time: a payment nobody told us about is found, by webhook or by asking Razorpay', async () => {
+  const s = monthly();
+  await s.billing.startOrder('o1', { plan: 'starter', currency: 'INR' });
+  s.rz.payOrder('order_1', 'pay_1');
+  assert.equal(await s.billing.sendError('o1'), null);
+  const h = monthly();
+  await h.billing.startOrder('o1', { plan: 'starter', currency: 'INR' });
+  h.rz.payOrder('order_1', 'pay_1');
+  await h.orderHook('order_1', 'pay_1');
+  assert.equal(h.tables.billing_orders[0].status, 'paid');
+  h.rz.down = true;
+  assert.equal(await h.billing.sendError('o1'), null, 'and Razorpay being down does not stop a paid company');
+});
+
+test('one-time: an authorised payment is captured, so Razorpay does not hand it back', async () => {
+  const s = monthly();
+  await s.billing.startOrder('o1', { plan: 'starter', currency: 'INR' });
+  s.rz.payOrder('order_1', 'pay_1', 'authorized');
+  assert.equal((await s.verify('order_1', 'pay_1')).paid, true);
+  assert.deepEqual(s.rz.calls.filter(c => c[0] === 'capture'), [['capture', 'pay_1']]);
+});
+
+test('one-time: an open order is reused; the next month can only be paid in the last 7 days and follows on', async () => {
+  const s = monthly();
+  const a = await s.billing.startOrder('o1', { plan: 'starter', currency: 'INR' });
+  const b = await s.billing.startOrder('o1', { plan: 'starter', currency: 'INR' });
+  assert.equal(a.order_id, b.order_id);
+  await s.payMonth('starter');
+  await assert.rejects(s.billing.startOrder('o1', { plan: 'starter', currency: 'INR' }), /already paid for this month/);
+  s.t.now = Date.parse('2027-01-20T00:00:00Z');
+  assert.equal((await s.billing.view('o1')).can_pay, true);
+  const { view } = await s.payMonth('agency');
+  assert.deepEqual([view.plan, view.paid_until], ['starter', '2027-02-24T10:00:00.000Z'], 'the bigger plan starts when this month ends');
+  s.t.now = Date.parse('2027-01-25T00:00:00Z');
+  assert.equal((await s.billing.view('o1')).plan, 'agency');
+});
+
+test('one-time: month ends are kept, and founding stops after 12 payments', async () => {
+  const s = monthly({ at: '2027-01-31T10:00:00Z' });
+  assert.equal((await s.payMonth('founding')).view.paid_until, '2027-02-28T10:00:00.000Z');
+  for (let i = 1; i < 12; i++) {
+    s.t.now = Date.parse((await s.billing.view('o1')).paid_until) - 3 * DAY;
+    await s.payMonth('founding');
+  }
+  s.t.now = Date.parse((await s.billing.view('o1')).paid_until) - 3 * DAY;
+  assert.ok(!(await s.billing.view('o1')).plans.some(p => p.key === 'founding'));
+  await assert.rejects(s.billing.startOrder('o1', { plan: 'founding', currency: 'INR' }), /founding price has ended/);
+});
+
+test('one-time: test payments do not count with live keys, and a later subscription starts after the paid month', async () => {
+  const s = monthly();
+  await s.payMonth('starter');
+  assert.match(await s.make('rzp_live_1').sendError('o1'), /Choose a plan/);
+  const subs = s.make('rzp_test_1', PLAN_IDS);
+  assert.equal((await subs.view('o1')).one_time, false);
+  assert.equal(await subs.sendError('o1'), null);
+  const { subscription_id } = await subs.startCheckout('o1', { plan: 'agency', currency: 'INR' });
+  assert.equal(s.rz.subs[subscription_id].start_at * 1000, Date.parse('2027-01-24T10:00:00Z'));
+  s.rz.set(subscription_id, { status: 'authenticated' });
+  const view = await subs.view('o1');
+  assert.deepEqual([view.plan, view.running], ['starter', true]);
 });
 
 test('Razorpay client: basic auth, JSON body, and errors that never include the key', async () => {

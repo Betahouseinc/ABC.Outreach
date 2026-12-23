@@ -52,7 +52,7 @@ if (require.main === module) {
     console.warn('[exo-mail] HOUSE_ORG_IDS is empty: no company can send through this server\'s own SES account.');
   }
   const billing = require('./billing');
-  if (config.billingRequired && !billing.configured) console.warn('[exo-mail] BILLING_REQUIRED is on but the Razorpay keys or plans are missing, so nobody is being asked to pay.');
+  if (config.billingRequired && !billing.configured) console.warn('[exo-mail] BILLING_REQUIRED is on but the Razorpay keys, or both RAZORPAY_PLANS and RAZORPAY_ONE_TIME, are missing, so nobody is being asked to pay.');
   if (billing.configured && !config.razorpay.webhookSecret) console.warn('[exo-mail] RAZORPAY_WEBHOOK_SECRET is not set: renewals and failed payments will be noticed late.');
   if (billing.enforced && billing.testMode) console.warn('[exo-mail] billing uses Razorpay TEST keys: plans can be started without real money.');
   // HOST=127.0.0.1 on the server so only Caddy can reach the app port.

@@ -125,18 +125,23 @@ is [docs/domain-setup.md](docs/domain-setup.md).
 
 Env: `VITE_API_URL=https://exomail.exommerce.online`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
 
-## Billing (Razorpay Subscriptions)
+## Billing (Razorpay)
 
 Without the settings below there is no billing: the Billing page is hidden and nobody needs a plan.
 
-1. Razorpay Dashboard, **Test mode** → Account & Settings → API keys: put `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in `/opt/exomail/.env`.
+1. Razorpay Dashboard, **Test mode** → Account & Settings → Websites & API keys: put `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in `/opt/exomail/.env`.
 2. From `/opt/exomail/app/backend`, run `node scripts/create-razorpay-plans.js` with those settings loaded and put the
    `RAZORPAY_PLANS=` line it prints in `.env`. Use `… INR` for rupees only, before Razorpay has approved international cards.
 3. Razorpay → Webhooks: URL `https://exomail.exommerce.online/webhooks/razorpay`, a new random secret (also `RAZORPAY_WEBHOOK_SECRET`),
-   and every `subscription.*` event.
+   and every `subscription.*` event, plus `order.paid` and `payment.authorized`.
 4. Restart, then pay for a plan from a customer company with one of Razorpay's test cards.
 5. Going live: repeat 1–3 in **Live mode** (new keys, plans and webhook), then set `BILLING_REQUIRED=true`. From then on a company
    without a paid plan can't send campaigns, and campaigns already waiting pause. Plans bought with test keys stop counting.
+
+**Without Razorpay Subscriptions** (`/plans` answers 401 until Razorpay switches it on): skip step 2 and set `RAZORPAY_ONE_TIME=INR`
+(or `INR,USD` once international cards are approved). Customers then pay for one month at a time, and nothing renews by itself; the app
+doesn't send renewal reminders. Set `RAZORPAY_PLANS` later and subscriptions take over, starting after any month already paid.
+Refunding a one-time payment in Razorpay doesn't end the month here: delete its `billing_orders` row for that.
 
 Our own companies (`HOUSE_ORG_IDS`) never need a plan. To let a customer send free:
 `INSERT INTO org_billing (org_id, comped) VALUES ('<company id>', true) ON CONFLICT (org_id) DO UPDATE SET comped = true;`

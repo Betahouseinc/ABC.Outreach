@@ -21,3 +21,21 @@ CREATE TABLE IF NOT EXISTS public.org_billing (
 );
 
 ALTER TABLE public.org_billing ENABLE ROW LEVEL SECURITY;
+
+-- One-time payments, each for one month of a plan (used while Razorpay Subscriptions isn't available).
+CREATE TABLE IF NOT EXISTS public.billing_orders (
+  id            text PRIMARY KEY,                -- Razorpay order_...
+  org_id        uuid NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+  plan          text NOT NULL,
+  currency      text NOT NULL,
+  amount        integer NOT NULL,                -- smallest unit: paise or cents
+  status        text NOT NULL DEFAULT 'created', -- created | paid
+  payment_id    text,                            -- Razorpay pay_..., when known
+  period_start  timestamptz,                     -- the month this payment covers
+  period_end    timestamptz,
+  test_mode     boolean NOT NULL DEFAULT false,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS billing_orders_org_idx ON public.billing_orders (org_id, status);
+
+ALTER TABLE public.billing_orders ENABLE ROW LEVEL SECURITY;

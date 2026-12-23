@@ -24,4 +24,10 @@ function parsePlanIds(text) {
   return out;
 }
 
-module.exports = { PLANS, CURRENCIES, FOUNDING_SIGNUP_ENDS, isPlan, parsePlanIds };
+// RAZORPAY_ONE_TIME="INR,USD" → ['INR', 'USD']
+function parseCurrencies(text) {
+  const asked = String(text || '').split(',').map(s => s.trim().toUpperCase());
+  return CURRENCIES.filter(c => asked.includes(c));
+}
+
+module.exports = { PLANS, CURRENCIES, FOUNDING_SIGNUP_ENDS, isPlan, parsePlanIds, parseCurrencies };

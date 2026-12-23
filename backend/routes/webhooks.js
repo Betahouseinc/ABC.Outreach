@@ -1,4 +1,4 @@
-// PUBLIC webhooks: SES events through SNS (bounce, complaint, delivery, reject, rendering failure), and Razorpay subscriptions.
+// PUBLIC webhooks: SES events through SNS (bounce, complaint, delivery, reject, rendering failure), and Razorpay payments.
 const express = require('express');
 const router = express.Router();
 const config = require('../config');
