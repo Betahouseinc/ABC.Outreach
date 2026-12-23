@@ -69,7 +69,6 @@ async function sesFor(orgId) {
 // what's left of the daily quota, sandbox, paused). If they can't be read, the send is still allowed: SES enforces them.
 async function sendingStatus(orgId) {
   const house = isHouse(orgId);
-  if (config.provider !== 'ses') return { house };
   const conn = house ? null : await getConnection(orgId);
   if (!house && (!conn || conn.status !== 'connected')) return { error: NOT_CONNECTED };
   const saved = house ? { house } : { house, maxSendRate: Number(conn.max_send_rate) || null, sandbox: conn.production_access === false };

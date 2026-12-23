@@ -14,6 +14,7 @@ const router = require('../routes/campaigns');
 const app = express();
 app.use((req, res, next) => { req.orgId = req.headers['x-org']; next(); });
 app.use('/api/campaigns', router);
+app.use(require('../lib/apiErrors').apiErrors);
 
 let server, base;
 test.before(() => new Promise(r => { server = app.listen(0, () => { base = `http://127.0.0.1:${server.address().port}`; r(); }); }));
@@ -50,6 +51,20 @@ test('a single "email" column is enough', async () => {
   const r = await upload('c1', 'email\na@test.com\nb@test.com\n');
   assert.equal(r.status, 200);
   assert.equal(r.body.added, 2);
+});
+
+test('a file without a header row is imported, with a notice', async () => {
+  const r = await upload('c1', 'a@test.com,Ann\nb@test.com,Bob\n');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.added, 2);
+  assert.match(r.body.notice, /no header row/);
+});
+
+test('a file over 10 MB gets a 413 with a message, not a server error', async () => {
+  const r = await upload('c1', `email\n${'x'.repeat(10 * 1024 * 1024)}\n`);
+  assert.equal(r.status, 413);
+  assert.match(r.body.error, /larger than 10 MB/);
+  assert.equal(tables.recipients.length, 1);
 });
 
 test('a campaign that already went out cannot take more recipients', async () => {

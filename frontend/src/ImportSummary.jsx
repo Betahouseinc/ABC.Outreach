@@ -22,6 +22,7 @@ export function ImportSummary({ result, onClose }) {
           </div>
         ))}
       </dl>
+      {result.notice && <p style={{ fontSize: 13, marginTop: 10, color: 'var(--text)' }}><strong>Check this:</strong> {result.notice}</p>}
       {s.mx_checked && s.mx_unknown > 0 && <p style={{ fontSize: 12.5, marginTop: 8 }}>{s.mx_unknown} address{s.mx_unknown === 1 ? '' : 'es'} imported although the MX check didn't get an answer.</p>}
       {result.no_mx_domains?.length > 0 && <p style={{ fontSize: 12.5, marginTop: 8 }}>Domains with no mail server: {result.no_mx_domains.join(', ')}</p>}
     </div>

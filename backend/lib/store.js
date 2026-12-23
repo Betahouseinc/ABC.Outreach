@@ -201,10 +201,18 @@ module.exports = {
   },
 
   async countSuppressedPending(campaignId, orgId) {
-    // Small lists only: used by Test run to report how many pending addresses will be skipped.
-    const pending = check(await db.from('recipients').select('email').eq('campaign_id', campaignId).eq('org_id', orgId).eq('status', 'pending').limit(10000)) || [];
-    const set = await this.suppressedSet(orgId, pending.map(r => r.email));
-    return { pending: pending.length, suppressed: pending.filter(r => set.has(r.email.toLowerCase())).length };
+    // Used by Test run to report how many pending addresses will be skipped. Paged: Supabase returns at most 1000 rows.
+    let pending = 0, suppressed = 0;
+    for (let after = null; ;) {
+      const rows = await this.pendingBatch(campaignId, orgId, after, 1000);
+      if (!rows.length) return { pending, suppressed };
+      after = rows[rows.length - 1].id;
+      const chunks = [];
+      for (let i = 0; i < rows.length; i += 200) chunks.push(rows.slice(i, i + 200).map(r => r.email));
+      const sets = await Promise.all(chunks.map(emails => this.suppressedSet(orgId, emails)));
+      pending += rows.length;
+      chunks.forEach((emails, i) => { suppressed += emails.filter(e => sets[i].has(e.toLowerCase())).length; });
+    }
   },
 
   async addSuppression(orgId, email, reason, detail = null) {

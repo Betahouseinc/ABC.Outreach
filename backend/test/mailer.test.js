@@ -18,7 +18,7 @@ test('From header display names are quoted or RFC 2047 encoded', () => {
 });
 
 test('defaults: SES in Sydney, dry run on, 1 email/sec', () => {
-  assert.equal(config.provider, process.env.EMAIL_PROVIDER ? process.env.EMAIL_PROVIDER.toLowerCase() : 'ses');
+  assert.equal(config.provider, 'ses');
   if (!process.env.AWS_REGION) assert.equal(config.awsRegion, 'ap-southeast-2');
   if (!process.env.EMAIL_DRY_RUN) assert.equal(config.dryRun, true);
   if (!process.env.SEND_RATE_PER_SEC) assert.equal(config.sendRatePerSec, 1);

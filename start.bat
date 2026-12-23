@@ -7,5 +7,5 @@ echo.
 echo Backend:  http://localhost:3001
 echo Frontend: http://localhost:5173
 echo.
-echo Setup: copy backend\.env.example to backend\.env and add your RESEND_API_KEY
+echo Setup: copy backend\.env.example to backend\.env and fill it in ^(see SETUP.md^)
 pause

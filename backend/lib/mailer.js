@@ -1,4 +1,4 @@
-// Email provider wrapper: Amazon SES (default) or Resend (fallback), plus a dry-run mode.
+// Sends through Amazon SES, plus a dry-run mode.
 const config = require('../config');
 
 // Errors that mean "stop the whole campaign" rather than "this one address failed".
@@ -53,13 +53,6 @@ async function sendViaSes({ from, to, subject, html, text, headers }, orgSes) {
   return { messageId: out.MessageId };
 }
 
-async function sendViaResend({ from, to, subject, html, text, headers }) {
-  const { Resend } = require('resend');
-  const { data, error } = await new Resend(config.resendApiKey).emails.send({ from, to, subject, html, text, headers });
-  if (error) throw Object.assign(new Error(error.message), { name: error.name });
-  return { messageId: data && data.id };
-}
-
 // msg: { fromName, fromEmail, to, subject, html, text, unsubscribeUrl, orgId? }
 // With orgId, a customer company sends through its own connected SES account.
 async function send(msg) {
@@ -79,7 +72,6 @@ async function send(msg) {
     return { messageId: null, dryRun: true };
   }
   if (!config.appSecretIsSet) throw Object.assign(new Error('APP_SECRET is not set'), { name: 'AccessDeniedException' });
-  if (config.provider === 'resend') return sendViaResend(payload);
   const orgSes = msg.orgId ? await require('./awsAccounts').sesFor(msg.orgId) : null;
   return sendViaSes(payload, orgSes);
 }
@@ -87,7 +79,6 @@ async function send(msg) {
 // SES verification state and DNS details for a sending domain, in the company's own SES account when it has one.
 // Needs ses:GetEmailIdentity.
 async function getDomainStatus(domain, orgId) {
-  if (config.provider !== 'ses') return { exists: true, verified: true, dkim: 'N/A', mailFrom: 'N/A', note: `Provider is ${config.provider}; SES check skipped` };
   const { GetEmailIdentityCommand } = require('@aws-sdk/client-sesv2');
   const orgSes = orgId ? await require('./awsAccounts').sesFor(orgId) : null;
   try {
