@@ -53,12 +53,15 @@ aws sesv2 create-configuration-set-event-destination --configuration-set-name ex
   \"SnsDestination\":{\"TopicArn\":\"$TOPIC\"}}"
 ```
 
-IAM user for the backend — send-only:
+IAM user for the backend — send, and read sending status:
 
 ```json
 { "Version": "2012-10-17", "Statement": [{ "Effect": "Allow",
-  "Action": ["ses:SendEmail", "ses:SendRawEmail", "ses:GetEmailIdentity"], "Resource": "*" }] }
+  "Action": ["ses:SendEmail", "ses:SendRawEmail", "ses:GetEmailIdentity", "ses:GetAccount"], "Resource": "*" }] }
 ```
+
+`ses:GetAccount` reads the daily quota and send rate before a send. Without it, sending still works, but Test run warns
+that the quota wasn't checked.
 
 ### Production access request (use case)
 
@@ -92,7 +95,8 @@ Settings live in `/opt/exomail/.env` (owner `exomail`, mode 600): `SUPABASE_URL`
 `FRONTEND_URL` (Vercel URL(s), comma-separated, no trailing slash), `ADMIN_EMAILS`, `EMAIL_PROVIDER=ses`,
 `AWS_REGION=ap-southeast-2`, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (IAM user `exomail-sender`),
 `SES_CONFIGURATION_SET=exomail-default`, `SNS_TOPIC_ARN`, `DEFAULT_BUSINESS_ADDRESS` (house companies only: customer
-companies must set their own address in Settings), `HOUSE_ORG_IDS` (our own company ids, comma-separated; empty = every company is house),
+companies must set their own address in Settings), `HOUSE_ORG_IDS` (our own company ids, comma-separated; only these send through
+our SES account. Empty = none, so every company must connect its own),
 `EMAIL_DRY_RUN=true` (until testing is done), `SEND_RATE_PER_SEC=1` (sandbox; raise to ≤ SES max send rate after approval).
 After editing it: `sudo systemctl restart exomail`.
 
@@ -110,6 +114,9 @@ Run one instance only (the send loop runs in-process).
 
 The backend confirms the SNS subscription itself and only accepts signed messages from `SNS_TOPIC_ARN`.
 
+Customer domains: Settings → Sending domains → **DNS records** lists what each domain needs. The guide to send customers
+is [docs/domain-setup.md](docs/domain-setup.md).
+
 ## 4. Frontend (Vercel)
 
 Env: `VITE_API_URL=https://exomail.exommerce.online`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
@@ -123,11 +130,12 @@ Env: `VITE_API_URL=https://exomail.exommerce.online`, `VITE_SUPABASE_URL`, `VITE
 
 ## How sending works
 
-* **Send** refuses while `EMAIL_DRY_RUN` is on, and when: no business address, From domain not verified, merge tags with no value, or `APP_SECRET` unset.
+* **Send** refuses while `EMAIL_DRY_RUN` is on, and when: no business address, From domain not verified, merge tags with no value, `APP_SECRET` unset, or Amazon SES
+  has paused the account or has no daily quota left. A campaign bigger than the remaining quota starts with a warning, then pauses at the limit.
 * **Pause** stops a sending campaign within about a second; **Resume** sends only recipients still pending. A campaign that
   was sending when the server restarted is marked paused at startup, so it is never left stuck on "sending".
 * Uploads skip invalid addresses, duplicates (in the file and already in the campaign) and suppressed addresses.
-* Recipients are processed in id order at `SEND_RATE_PER_SEC`; suppressed addresses are skipped. Throttling is retried;
+* Recipients are processed in id order at `SEND_RATE_PER_SEC`, or the SES account's own maximum if that's lower; suppressed addresses are skipped. Throttling is retried;
   quota / credential / paused-account errors **pause** the campaign (Resume sends only what's left).
 * Merge tags: `{{name}}`, `{{first_name}}`, `{{email}}`, `{{unsubscribe_url}}`, `{{year}}`, `{{company_name}}`, `{{business_address}}`, plus any CSV column.
 * Public routes: `/track/*` (open pixel, signed click redirects), `/u/:token` (unsubscribe), `/webhooks/ses` (SNS).

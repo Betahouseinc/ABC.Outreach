@@ -99,6 +99,14 @@ module.exports = {
     return new Set((rows || []).map(r => r.email));
   },
 
+  // Exact at any size (a count query, no rows fetched).
+  async countPending(campaignId, orgId) {
+    const { count, error } = await db.from('recipients').select('id', { count: 'exact', head: true })
+      .eq('campaign_id', campaignId).eq('org_id', orgId).eq('status', 'pending');
+    if (error) throw new Error(error.message);
+    return count || 0;
+  },
+
   async countSuppressedPending(campaignId, orgId) {
     // Small lists only: used by Test run to report how many pending addresses will be skipped.
     const pending = check(await db.from('recipients').select('email').eq('campaign_id', campaignId).eq('org_id', orgId).eq('status', 'pending').limit(10000)) || [];
