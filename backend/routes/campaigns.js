@@ -4,6 +4,13 @@ const { randomUUID: uuidv4 } = require('crypto');
 const multer = require('multer');
 const db = require('../db');
 const { parseRecipients, EMAIL_RE } = require('../lib/csv');
+const { campaignSettings } = require('../lib/throttle');
+const { slugify } = require('../lib/render');
+const store = require('../lib/store');
+const { mxStatus, planImport } = require('../lib/importer');
+
+// Someone in a campaign with one of these statuses has been (or is being) emailed.
+const CONTACTED_STATUSES = ['sending', 'waiting', 'paused', 'sent'];
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -38,19 +45,30 @@ router.post('/', async (req, res) => {
   if (!name || !subject || !from_name || !from_email || !html_body)
     return res.status(400).json({ error: 'name, subject, from_name, from_email, html_body required' });
 
+  const settings = campaignSettings(req.body);
+  if (settings.error) return res.status(400).json({ error: settings.error });
+  const extra = settings.fields;
+  if ((extra.min_gap_seconds ?? 20) > (extra.max_gap_seconds ?? 60)) return res.status(400).json({ error: 'The maximum gap must be at least the minimum gap' });
+
   const id = uuidv4();
-  const { data, error } = await db.from('campaigns').insert({ id, org_id: req.orgId, name, subject, from_name, from_email, template_id: template_id || null, status: 'draft', html_body }).select().single();
+  const { data, error } = await db.from('campaigns').insert({ slug: slugify(name), ...extra, id, org_id: req.orgId, name, subject, from_name, from_email, template_id: template_id || null, status: 'draft', html_body }).select().single();
   if (error) return res.status(500).json({ error: error.message });
   res.json(data);
 });
 
 // Edit a campaign that hasn't gone out yet (draft or paused).
 router.put('/:id', async (req, res) => {
-  const { data: campaign } = await db.from('campaigns').select('status').eq('id', req.params.id).eq('org_id', req.orgId).maybeSingle();
+  const { data: campaign } = await db.from('campaigns').select('status, min_gap_seconds, max_gap_seconds').eq('id', req.params.id).eq('org_id', req.orgId).maybeSingle();
   if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
-  if (!['draft', 'paused'].includes(campaign.status)) return res.status(400).json({ error: `A ${campaign.status} campaign can't be edited` });
+  if (!['draft', 'paused'].includes(campaign.status)) return res.status(400).json({ error: `A ${campaign.status} campaign can't be edited. Pause it first.` });
 
-  const fields = {};
+  const settings = campaignSettings(req.body);
+  if (settings.error) return res.status(400).json({ error: settings.error });
+  const minGap = settings.fields.min_gap_seconds ?? campaign.min_gap_seconds ?? 20;
+  const maxGap = settings.fields.max_gap_seconds ?? campaign.max_gap_seconds ?? 60;
+  if (maxGap < minGap) return res.status(400).json({ error: 'The maximum gap must be at least the minimum gap' });
+
+  const fields = { ...settings.fields };
   for (const k of ['name', 'subject', 'from_name', 'from_email', 'html_body']) {
     if (req.body[k] === undefined) continue;
     const v = String(req.body[k]).trim();
@@ -75,28 +93,38 @@ router.post('/:id/upload-recipients', upload.single('file'), async (req, res) =>
 
     const parsed = parseRecipients(req.file.buffer.toString('utf-8'));
     if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const emails = parsed.rows.map(r => r.email);
 
-    // Skip addresses already in this campaign (paged: Supabase caps a select at 1000 rows).
-    const existing = new Set();
+    // Already in this campaign (paged: Supabase caps a select at 1000 rows).
+    const inCampaign = new Set();
     for (let from = 0; ; from += 1000) {
       const { data, error } = await db.from('recipients').select('email').eq('campaign_id', campaignId).eq('org_id', req.orgId).range(from, from + 999);
       if (error) return res.status(500).json({ error: error.message });
-      data.forEach(r => existing.add(r.email.toLowerCase()));
+      data.forEach(r => inCampaign.add(r.email.toLowerCase()));
       if (data.length < 1000) break;
     }
-    const fresh = parsed.rows.filter(r => !existing.has(r.email));
 
-    // Skip addresses on this company's suppression list (unsubscribed, bounced, complained), so they never
-    // count as recipients. The send loop checks the list again before every batch.
+    // Suppressed (unsubscribed, bounced, complained, added by hand), and already in another campaign that has gone out.
     const suppressed = new Set();
-    for (let i = 0; i < fresh.length; i += 200) {
-      const { data, error } = await db.from('suppressions').select('email').eq('org_id', req.orgId).in('email', fresh.slice(i, i + 200).map(r => r.email));
+    const contactedElsewhere = new Set();
+    for (let i = 0; i < emails.length; i += 200) {
+      const chunk = emails.slice(i, i + 200);
+      (await store.suppressedSet(req.orgId, chunk)).forEach(e => suppressed.add(e));
+      const { data, error } = await db.from('recipients').select('email, campaign_id').eq('org_id', req.orgId).in('email', chunk).neq('campaign_id', campaignId);
       if (error) return res.status(500).json({ error: error.message });
-      data.forEach(r => suppressed.add(r.email.toLowerCase()));
+      const ids = [...new Set(data.map(r => r.campaign_id))];
+      if (!ids.length) continue;
+      const { data: live, error: e2 } = await db.from('campaigns').select('id').eq('org_id', req.orgId).in('id', ids).in('status', CONTACTED_STATUSES);
+      if (e2) return res.status(500).json({ error: e2.message });
+      const liveIds = new Set(live.map(c => c.id));
+      data.filter(r => liveIds.has(r.campaign_id)).forEach(r => contactedElsewhere.add(r.email.toLowerCase()));
     }
-    const rows = fresh.filter(r => !suppressed.has(r.email))
-      .map(r => ({ id: uuidv4(), campaign_id: campaignId, org_id: req.orgId, email: r.email, name: r.name, fields: r.fields }));
 
+    const checkMx = req.body.check_mx === 'true';
+    const mx = checkMx ? await mxStatus(emails.map(e => e.split('@')[1])) : null;
+    const plan = planImport(parsed.rows, { inCampaign, suppressed, contactedElsewhere, includeContacted: req.body.include_contacted === 'true', mx });
+
+    const rows = plan.add.map(r => ({ id: uuidv4(), campaign_id: campaignId, org_id: req.orgId, email: r.email, name: r.name, fields: r.fields }));
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await db.from('recipients').insert(rows.slice(i, i + 500));
       // 23505: unique (campaign, email), from migration 010. Two uploads to one campaign at once.
@@ -107,10 +135,22 @@ router.post('/:id/upload-recipients', upload.single('file'), async (req, res) =>
     const { count } = await db.from('recipients').select('*', { count: 'exact', head: true }).eq('campaign_id', campaignId).eq('org_id', req.orgId);
     await db.from('campaigns').update({ total_recipients: count }).eq('id', campaignId).eq('org_id', req.orgId);
 
+    const duplicates = parsed.duplicates + plan.counts.duplicates;
     res.json({
       added: rows.length,
       total: count,
-      skipped: { invalid: parsed.invalid, duplicates: parsed.duplicates + (parsed.rows.length - fresh.length), suppressed: suppressed.size },
+      skipped: { invalid: parsed.invalid, duplicates, suppressed: plan.counts.suppressed }, // kept for older clients
+      summary: {
+        imported: rows.length,
+        duplicates,
+        invalid: parsed.invalid,
+        suppressed: plan.counts.suppressed,
+        already_contacted: plan.counts.already_contacted,
+        no_mx: plan.counts.no_mx,
+        mx_unknown: plan.counts.mx_unknown,
+        mx_checked: checkMx,
+      },
+      no_mx_domains: plan.noMxDomains.slice(0, 50),
     });
   } catch (err) {
     res.status(500).json({ error: err.message });

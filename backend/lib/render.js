@@ -18,7 +18,7 @@ function findTags(str) {
 // Tags used in the campaign that neither the built-ins nor the CSV columns can fill.
 function missingTags(campaign, fieldKeys = []) {
   const known = new Set([...BUILT_IN_TAGS, ...fieldKeys.map(normalizeKey)]);
-  const used = new Set([...findTags(campaign.subject), ...findTags(campaign.html_body)]);
+  const used = new Set([...findTags(campaign.subject), ...findTags(campaign.html_body), ...findTags(campaign.recipient_reason)]);
   return [...used].filter(t => !known.has(t)).sort();
 }
 
@@ -48,8 +48,36 @@ function fillTags(str, ctx, escape) {
   });
 }
 
-function addFooter(html, { businessAddress, unsubscribeUrl, templateHasUnsubscribe }) {
+// URL-safe campaign name for utm_campaign, e.g. "Sydney Retail — Wave 1" → "sydney-retail-wave-1".
+function slugify(s) {
+  const out = String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
+  return out || 'campaign';
+}
+
+// Hrefs in HTML have "&" written as "&amp;"; these convert between the attribute and the real URL.
+const unescapeHref = v => v.replace(/&amp;/g, '&');
+const escapeHref = v => v.replace(/&/g, '&amp;').replace(/"/g, '%22');
+
+// Adds utm_source / utm_medium / utm_campaign to every http(s) link that doesn't already have them.
+// Links starting with skipPrefix (our own unsubscribe / tracking links) are left alone.
+function addUtm(html, { slug, skipPrefix }) {
+  return String(html).replace(/href="(https?:\/\/[^"]+)"/gi, (match, raw) => {
+    if (skipPrefix && raw.startsWith(skipPrefix)) return match;
+    let u;
+    try { u = new URL(unescapeHref(raw)); } catch (_) { return match; }
+    let changed = false;
+    for (const [k, v] of [['utm_source', 'exomail'], ['utm_medium', 'email'], ['utm_campaign', slug]]) {
+      if (!u.searchParams.has(k)) { u.searchParams.set(k, v); changed = true; }
+    }
+    return changed ? `href="${escapeHref(u.toString())}"` : match;
+  });
+}
+
+// reasonHtml: "why you're getting this" line, already merge-tag filled and HTML-escaped.
+function addFooter(html, { businessAddress, unsubscribeUrl, templateHasUnsubscribe, reasonHtml }) {
   const parts = [];
+  if (reasonHtml) parts.push(reasonHtml);
   if (businessAddress) parts.push(escapeHtml(businessAddress));
   if (!templateHasUnsubscribe) parts.push(`<a href="${unsubscribeUrl}" style="color:#888888;">Unsubscribe</a>`);
   if (!parts.length) return html;
@@ -61,8 +89,10 @@ function injectTracking(html, { baseUrl, campaignId, recipientId, secret }) {
   let out = html.replace(/href="(https?:\/\/[^"]+)"/g, (match, url) => {
     // Leave our own links (unsubscribe, tracking) alone.
     if (url.startsWith(baseUrl)) return match;
-    const sig = signClick(secret, campaignId, recipientId, url);
-    return `href="${baseUrl}/track/click/${campaignId}/${recipientId}?url=${encodeURIComponent(url)}&sig=${sig}"`;
+    // Sign and redirect to the real URL, not its HTML-escaped form ("&amp;" would break query strings).
+    const target = unescapeHref(url);
+    const sig = signClick(secret, campaignId, recipientId, target);
+    return `href="${baseUrl}/track/click/${campaignId}/${recipientId}?url=${encodeURIComponent(target)}&amp;sig=${sig}"`;
   });
   const pixel = `<img src="${baseUrl}/track/open/${campaignId}/${recipientId}" width="1" height="1" style="display:none" alt="">`;
   out = /<\/body>/i.test(out) ? out.replace(/<\/body>/i, `${pixel}</body>`) : `${out}${pixel}`;
@@ -82,7 +112,8 @@ function htmlToText(html) {
     .trim();
 }
 
-// recipient: { id?, email, name, fields }. Test sends have no id, so they get no tracking.
+// campaign: the campaign, or for a follow-up step the campaign with that step's subject / html_body.
+// recipient: { id?, email, name, fields }. Test sends have no id, so they get no tracking (UTM tags still apply).
 function renderEmail({ campaign, recipient, org, businessAddress, baseUrl, secret }) {
   const token = signUnsubscribe(secret, { orgId: org.id, email: recipient.email, campaignId: campaign.id, recipientId: recipient.id || null });
   const unsubscribeUrl = `${baseUrl}/u/${token}`;
@@ -90,7 +121,9 @@ function renderEmail({ campaign, recipient, org, businessAddress, baseUrl, secre
   const templateHasUnsubscribe = findTags(campaign.html_body).has('unsubscribe_url');
 
   let html = fillTags(campaign.html_body, ctx, true);
-  html = addFooter(html, { businessAddress, unsubscribeUrl, templateHasUnsubscribe });
+  if (campaign.utm_enabled !== false) html = addUtm(html, { slug: campaign.slug || slugify(campaign.name), skipPrefix: baseUrl });
+  const reasonHtml = fillTags(campaign.recipient_reason, ctx, true).trim();
+  html = addFooter(html, { businessAddress, unsubscribeUrl, templateHasUnsubscribe, reasonHtml });
   if (recipient.id) html = injectTracking(html, { baseUrl, campaignId: campaign.id, recipientId: recipient.id, secret });
 
   return {
@@ -101,4 +134,4 @@ function renderEmail({ campaign, recipient, org, businessAddress, baseUrl, secre
   };
 }
 
-module.exports = { normalizeKey, findTags, missingTags, escapeHtml, fillTags, addFooter, injectTracking, htmlToText, renderEmail, BUILT_IN_TAGS };
+module.exports = { normalizeKey, findTags, missingTags, escapeHtml, fillTags, slugify, addUtm, addFooter, injectTracking, htmlToText, renderEmail, BUILT_IN_TAGS };

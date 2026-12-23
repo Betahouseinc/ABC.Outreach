@@ -172,7 +172,12 @@ tbody tr:hover td { background: #FAFDFB; }
 .badge-sending { background: var(--warning-bg); color: var(--warning); }
 .badge-sent, .badge-delivered { background: var(--bg-green); color: var(--accent); }
 .badge-failed, .badge-paused, .badge-bounced, .badge-complained { background: var(--danger-bg); color: var(--danger); }
-.badge-unsubscribed, .badge-suppressed { background: var(--warning-bg); color: var(--warning); }
+.badge-unsubscribed, .badge-suppressed, .badge-soft_bounced { background: var(--warning-bg); color: var(--warning); }
+.badge-waiting { background: #EEF2FF; color: #4338CA; }
+.badge-replied { background: var(--bg-green); color: var(--accent); }
+.badge-cancelled { background: #F1F3F5; color: var(--text3); }
+.check-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--text2); margin: 4px 0 10px; cursor: pointer; }
+.check-row input { margin-top: 3px; }
 
 /* ---------- Forms ---------- */
 .form-group { margin-bottom: 18px; }

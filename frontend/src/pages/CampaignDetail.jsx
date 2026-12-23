@@ -3,23 +3,15 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { api } from '../api';
 import { Icon, useConfirm } from '../ui';
 import EditCampaign from './EditCampaign';
+import Sequence from './Sequence';
+import { useAuth } from '../auth';
+import { ImportSummary, ImportOptions, importForm } from '../ImportSummary';
 
-const STATUS_FILTERS = ['', 'pending', 'sent', 'delivered', 'bounced', 'complained', 'unsubscribed', 'suppressed', 'failed'];
+const STATUS_FILTERS = ['', 'pending', 'sent', 'delivered', 'soft_bounced', 'bounced', 'complained', 'unsubscribed', 'replied', 'suppressed', 'failed', 'cancelled'];
+const json = (method, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 // Pauses that aren't errors (backend lib/sender.js: PAUSED_BY_USER, PAUSED_BY_RESTART).
 const isPlannedPause = msg => /^Paused (by a team member|because the server restarted)/.test(msg || '');
-
-// ", 3 skipped (2 invalid, 1 unsubscribed or bounced)" from an upload's skipped counts.
-export function skippedText(s) {
-  if (!s) return '';
-  const parts = [
-    s.invalid && `${s.invalid} invalid`,
-    s.duplicates && `${s.duplicates} duplicate`,
-    s.suppressed && `${s.suppressed} unsubscribed or bounced`,
-  ].filter(Boolean);
-  const n = (s.invalid || 0) + (s.duplicates || 0) + (s.suppressed || 0);
-  return n ? `, ${n} skipped (${parts.join(', ')})` : '';
-}
 
 function CheckItem({ kind, title, children }) {
   const icon = kind === 'ok' ? 'check' : kind === 'err' ? 'alert' : 'info';
@@ -50,6 +42,11 @@ export default function CampaignDetail() {
   const [testResult, setTestResult] = useState(null);
   const [dialog, confirm] = useConfirm();
   const [editing, setEditing] = useState(false);
+  const [importOpts, setImportOpts] = useState({ checkMx: true, includeContacted: false });
+  const [importResult, setImportResult] = useState(null);
+  const [replied, setReplied] = useState('');
+  const { session } = useAuth();
+  const myEmail = session?.user?.email || '';
   const [pausing, setPausing] = useState(false);
   const pollRef = useRef();
 
@@ -81,12 +78,14 @@ export default function CampaignDetail() {
 
   useEffect(() => { load(); loadProgress(); loadRecipients(1, ''); }, [id]);
 
+  // Poll while sending (often) or waiting for the next day / follow-up (now and then).
   useEffect(() => {
-    if (campaign?.status === 'sending') {
+    const st = campaign?.status;
+    if (st === 'sending' || st === 'waiting') {
       pollRef.current = setInterval(async () => {
         const d = await loadProgress();
-        if (d && d.status !== 'sending') { clearInterval(pollRef.current); loadRecipients(1); }
-      }, 2000);
+        if (d && d.status !== st) { clearInterval(pollRef.current); load(); loadRecipients(1); }
+      }, st === 'sending' ? 3000 : 30000);
     }
     return () => clearInterval(pollRef.current);
   }, [campaign?.status]);
@@ -94,9 +93,10 @@ export default function CampaignDetail() {
   const sendCampaign = async () => {
     const resume = campaign.status === 'paused';
     const pending = counts ? counts.pending : campaign.total_recipients;
+    const limits = `At most ${campaign.daily_limit ?? 50} emails a day, ${campaign.per_minute_limit ?? 2} a minute, with random gaps; the rest go out automatically on the following days. You can pause or cancel at any time.`;
     const ok = await confirm({
       title: resume ? 'Resume sending?' : `Send to ${pending.toLocaleString()} recipient${pending === 1 ? '' : 's'}?`,
-      body: resume ? 'Only recipients who have not received it yet will get this email.' : 'This sends real email. Run a Test run first if you have not.',
+      body: resume ? `Only recipients who have not received it yet will get this email. ${limits}` : `This sends real email. Run a Test run and send a test to yourself first. ${limits}`,
       confirmLabel: resume ? 'Resume sending' : 'Send now',
     });
     if (!ok) return;
@@ -118,12 +118,32 @@ export default function CampaignDetail() {
     setReport(d);
   };
 
-  const sendTest = async () => {
-    const emails = testEmails.split(/[\s,;]+/).filter(Boolean);
-    setTesting(true); setTestResult(null); setMsg('');
-    const r = await api(`/api/campaigns/${id}/send-test`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emails })
+  const cancel = async () => {
+    const ok = await confirm({
+      title: 'Cancel this campaign?', danger: true, confirmLabel: 'Cancel campaign',
+      body: 'Nobody else gets any email from it, including follow-ups. This cannot be undone. To stop for now, use Pause instead.',
     });
+    if (!ok) return;
+    const r = await api(`/api/campaigns/${id}/cancel`, { method: 'POST' });
+    const d = await r.json();
+    setMsg(r.ok ? '✓ Campaign cancelled.' : d.error);
+    load(); loadProgress(); loadRecipients(1);
+  };
+
+  const markReplied = async () => {
+    const emails = replied.split(/[\s,;]+/).filter(Boolean);
+    const r = await api(`/api/campaigns/${id}/replied`, json('POST', { emails }));
+    const d = await r.json();
+    if (!r.ok) { setMsg(d.error); return; }
+    setMsg(`✓ ${d.updated} marked as replied: no more emails to them from any campaign.${d.notFound.length ? ` Not found: ${d.notFound.join(', ')}` : ''}`);
+    setReplied('');
+    loadProgress(); loadRecipients(1);
+  };
+
+  const sendTest = async (list, step = 1) => {
+    const emails = (list || testEmails.split(/[\s,;]+/)).filter(Boolean);
+    setTesting(true); setTestResult(null); setMsg('');
+    const r = await api(`/api/campaigns/${id}/send-test`, json('POST', { emails, step }));
     const d = await r.json();
     setTesting(false);
     if (!r.ok) { setMsg(d.error); return; }
@@ -132,12 +152,11 @@ export default function CampaignDetail() {
 
   const uploadFile = async (file) => {
     if (!file) return;
-    const fd = new FormData();
-    fd.append('file', file);
-    const r = await api(`/api/campaigns/${id}/upload-recipients`, { method: 'POST', body: fd });
+    setMsg(''); setImportResult(null);
+    const r = await api(`/api/campaigns/${id}/upload-recipients`, { method: 'POST', body: importForm(file, importOpts) });
     const d = await r.json();
     if (!r.ok) { setMsg(d.error); return; }
-    setMsg(`✓ ${d.added} recipients added (${d.total} total)${skippedText(d.skipped)}`);
+    setImportResult(d);
     load(); loadProgress(); loadRecipients(1);
   };
 
@@ -160,11 +179,13 @@ export default function CampaignDetail() {
   if (!campaign) return <p style={{ color: 'var(--text2)', padding: 20 }}>Loading…</p>;
 
   const canSend = campaign.status === 'draft' || campaign.status === 'paused';
+  const canPause = campaign.status === 'sending' || campaign.status === 'waiting';
+  const canCancel = canPause || campaign.status === 'paused';
   const openRate = campaign.sent_count > 0 && campaign.open_count > 0 ? `${((campaign.open_count / campaign.sent_count) * 100).toFixed(1)}%` : '—';
   const clickRate = campaign.sent_count > 0 && campaign.click_count > 0 ? `${((campaign.click_count / campaign.sent_count) * 100).toFixed(1)}%` : '—';
   const done = counts ? campaign.total_recipients - counts.pending : campaign.sent_count + campaign.failed_count;
   const progress = campaign.total_recipients > 0 ? Math.round((done / campaign.total_recipients) * 100) : 0;
-  const bounced = counts ? counts.bounced + counts.complained : 0;
+  const bounced = counts ? (counts.bounced || 0) + (counts.complained || 0) : 0;
 
   return (
     <div>
@@ -201,10 +222,25 @@ export default function CampaignDetail() {
               <div style={{ fontSize: 13, color: 'var(--warning)', fontWeight: 600 }}>Sending… {progress}%</div>
               <div className="progress-bar-wrap"><div className="progress-bar" style={{ width: `${progress}%` }} /></div>
             </div>
-            <button className="btn btn-secondary" onClick={pauseCampaign} disabled={pausing}>{pausing ? 'Pausing…' : 'Pause sending'}</button>
+          </div>
+        )}
+        {canCancel && (
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            {canPause && <button className="btn btn-secondary" onClick={pauseCampaign} disabled={pausing}>{pausing ? 'Pausing…' : 'Pause sending'}</button>}
+            <button className="btn btn-danger" onClick={cancel}>Cancel campaign</button>
           </div>
         )}
       </div>
+
+      {campaign.status === 'waiting' && (
+        <div className="alert alert-info" role="status">
+          <strong>Waiting.</strong> The daily limit was reached, or the next follow-up or retry isn't due yet.
+          It carries on by itself {campaign.next_send_at ? `at ${new Date(campaign.next_send_at).toLocaleString()}` : 'soon'}. Click Pause to stop it.
+        </div>
+      )}
+      {campaign.status === 'cancelled' && (
+        <div className="alert alert-info" role="status"><strong>Cancelled.</strong> Nothing more will be sent from this campaign.</div>
+      )}
 
       {campaign.status === 'paused' && (isPlannedPause(campaign.last_error) ? (
         <div className="alert alert-info" role="status">
@@ -235,7 +271,9 @@ export default function CampaignDetail() {
             <dl style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
               <div><dt className="cell-sub">Will be sent</dt><dd style={{ fontFamily: 'var(--ff-display)', fontSize: 22, fontWeight: 600 }}>{report.recipients.willSend.toLocaleString()}</dd></div>
               <div><dt className="cell-sub">Skipped</dt><dd style={{ fontFamily: 'var(--ff-display)', fontSize: 22, fontWeight: 600 }}>{report.recipients.suppressed.toLocaleString()}</dd></div>
-              <div><dt className="cell-sub">Time to send</dt><dd style={{ fontFamily: 'var(--ff-display)', fontSize: 22, fontWeight: 600 }}>{report.estimatedMinutes <= 1 ? '< 1 min' : `${report.estimatedMinutes} min`}</dd></div>
+              <div><dt className="cell-sub">Time to send Email 1</dt><dd style={{ fontFamily: 'var(--ff-display)', fontSize: 22, fontWeight: 600 }}>
+                {report.estimatedDays > 1 ? `${report.estimatedDays} days` : report.estimatedMinutes <= 1 ? '< 1 min' : `${report.estimatedMinutes} min`}
+              </dd>{report.estimatedDays > 1 && <dd className="cell-sub">{report.dailyLimit} a day</dd>}</div>
             </dl>
           </div>
           {report.preview && (
@@ -286,9 +324,14 @@ export default function CampaignDetail() {
                 <label htmlFor="test-emails">Email addresses</label>
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                   <input id="test-emails" style={{ flex: '1 1 220px', width: 'auto' }} value={testEmails} onChange={e => setTestEmails(e.target.value)} placeholder="you@example.com, colleague@example.com" />
-                  <button className="btn btn-primary" onClick={sendTest} disabled={testing || !testEmails.trim()}>{testing ? 'Sending…' : 'Send test'}</button>
+                  <button className="btn btn-primary" onClick={() => sendTest()} disabled={testing || !testEmails.trim()}>{testing ? 'Sending…' : 'Send test'}</button>
                 </div>
               </div>
+              {myEmail && (
+                <button className="btn btn-secondary" style={{ marginTop: 12 }} onClick={() => sendTest([myEmail])} disabled={testing}>
+                  Send test to myself ({myEmail})
+                </button>
+              )}
               {testResult && (
                 <div className="alert alert-info" style={{ marginTop: 14, marginBottom: 0 }} role="status">
                   {testResult.dryRun && <div>Test mode is on: nothing was actually sent.</div>}
@@ -321,9 +364,27 @@ export default function CampaignDetail() {
                 onDrop={e => { e.preventDefault(); setDrag(false); uploadFile(e.dataTransfer.files[0]); }}
               >
                 <Icon name="upload" size={22} style={{ color: 'var(--text3)' }} />
-                <p>Drop a CSV here or click to choose a file. Duplicates and unsubscribed or bounced addresses are skipped.</p>
+                <p>Drop a CSV here or click to choose a file. Invalid, duplicate, suppressed and already-contacted addresses are skipped.</p>
                 <input type="file" accept=".csv" className="sr-only" onChange={e => { uploadFile(e.target.files[0]); e.target.value = ''; }} />
               </label>
+              <ImportOptions value={importOpts} onChange={setImportOpts} />
+              {importResult && <ImportSummary result={importResult} onClose={() => setImportResult(null)} />}
+            </section>
+          )}
+
+          <Sequence campaign={campaign} confirm={confirm} testing={testing}
+            onTest={step => myEmail ? sendTest([myEmail], step) : setMsg('Sign in again to send a test to yourself')} />
+
+          {campaign.status !== 'draft' && (
+            <section className="card" style={{ flex: '1 1 100%' }} aria-label="Mark as replied">
+              <h3>Mark as replied</h3>
+              <p className="card-sub" style={{ marginBottom: 12 }}>
+                eXoMail doesn't read your inbox. When someone replies, paste their address here so they get no follow-ups from any campaign.
+              </p>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <input aria-label="Addresses that replied" style={{ flex: '1 1 260px', width: 'auto' }} value={replied} onChange={e => setReplied(e.target.value)} placeholder="jo@shop.com, sam@store.com.au" />
+                <button className="btn btn-primary" onClick={markReplied} disabled={!replied.trim()}>Mark as replied</button>
+              </div>
             </section>
           )}
         </div>
@@ -342,15 +403,16 @@ export default function CampaignDetail() {
           <div className="table-wrap">
             <table>
               <thead><tr>
-                <th scope="col" style={{ paddingLeft: 20 }}>Email</th><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Opened</th><th scope="col">Clicked</th>
+                <th scope="col" style={{ paddingLeft: 20 }}>Email</th><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Last email</th><th scope="col">Opened</th><th scope="col">Clicked</th>
               </tr></thead>
               <tbody>
-                {recipients.length === 0 && <tr><td colSpan={5} style={{ paddingLeft: 20, color: 'var(--text3)' }}>No recipients{filter ? ` with status “${filter}”` : ''}.</td></tr>}
+                {recipients.length === 0 && <tr><td colSpan={6} style={{ paddingLeft: 20, color: 'var(--text3)' }}>No recipients{filter ? ` with status “${filter}”` : ''}.</td></tr>}
                 {recipients.map(r => (
                   <tr key={r.id}>
                     <td style={{ paddingLeft: 20 }}>{r.email}</td>
                     <td style={{ color: 'var(--text2)' }}>{r.name || '—'}</td>
                     <td><span className={`badge badge-${r.status}`} title={r.error_msg || ''}>{r.status}</span>{r.error_msg && <div className="cell-sub">{r.error_msg}</div>}</td>
+                    <td style={{ color: 'var(--text2)' }}>{r.step ? `Email ${r.step}` : '—'}</td>
                     <td>{r.opened ? <span style={{ color: 'var(--accent)' }}>✓ {r.open_at ? new Date(r.open_at).toLocaleString() : ''}</span> : '—'}</td>
                     <td>{r.clicked ? <span style={{ color: 'var(--accent)' }}>✓ {r.click_at ? new Date(r.click_at).toLocaleString() : ''}</span> : '—'}</td>
                   </tr>

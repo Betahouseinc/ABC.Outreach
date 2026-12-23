@@ -3,19 +3,31 @@ const assert = require('node:assert/strict');
 const { createSender, domainAllowed } = require('../lib/sender');
 const { fakeStore, fakeMailer, baseConfig } = require('./helpers');
 
-const campaign = { id: 'c1', status: 'draft', subject: 'Hi {{first_name}}', from_name: 'Acme', from_email: 'news@example.com', html_body: '<body>Hello {{name}}</body>' };
+// Limits high and gaps zero so the old tests run instantly; the throttling tests below set their own.
+const campaign = {
+  id: 'c1', name: 'Wave 1', status: 'draft', subject: 'Hi {{first_name}}', from_name: 'Acme', from_email: 'news@example.com', html_body: '<body>Hello {{name}}</body>',
+  recipient_reason: 'You are receiving this because you run an online store.',
+  daily_limit: 1000, per_minute_limit: 600, min_gap_seconds: 0, max_gap_seconds: 0,
+};
 
 function recipients(n) {
   return Array.from({ length: n }, (_, i) => ({ id: `r${String(i).padStart(4, '0')}`, campaign_id: 'c1', email: `user${i}@test.com`, name: `User ${i}` }));
 }
 
-function setup({ n = 3, config = {}, mailer, ...storeOpts } = {}) {
+// A fake clock: sleeping moves time forward, so day-long waits run instantly.
+function setup({ n = 3, config = {}, mailer, campaign: overrides = {}, onSleep, ...storeOpts } = {}) {
   const store = fakeStore({ recipients: recipients(n), ...storeOpts });
-  store.campaigns.c1 = { ...campaign };
+  store.campaigns.c1 = { ...campaign, ...overrides };
   const m = mailer || fakeMailer();
   const sleeps = [];
-  const sender = createSender({ store, mailer: m, config: { ...baseConfig, ...config }, sleep: async ms => { sleeps.push(ms); }, log: { error() {} } });
-  return { store, mailer: m, sender, sleeps };
+  const clock = { t: Date.parse('2026-12-01T00:00:00Z') };
+  store.clock = () => clock.t;
+  const sender = createSender({
+    store, mailer: m, config: { ...baseConfig, ...config }, log: { error() {} },
+    now: () => clock.t, random: () => 0.5,
+    sleep: async ms => { sleeps.push(ms); clock.t += ms; if (onSleep) await onSleep(store, sleeps.length); },
+  });
+  return { store, mailer: m, sender, sleeps, clock };
 }
 
 test('sends to every pending recipient across several batches (old offset bug skipped half)', async () => {
@@ -137,6 +149,137 @@ test('Send test prefixes [TEST], has no tracking, and logs a send event for boun
   assert.equal(mailer.sent[0].subject, '[TEST] Hi User');
   assert.ok(!mailer.sent[0].html.includes('/track/'));
   assert.ok(store.events.some(e => e.type === 'send' && e.email === 'me@test.com' && e.recipient_id === null));
+});
+
+test('real send needs a "why you are receiving this" line', async () => {
+  const { store, sender } = setup({ campaign: { recipient_reason: ' ' } });
+  assert.match((await sender.startCampaign('org1', store.campaigns.c1)).error, /why people are getting this email/);
+});
+
+test('gaps between sends are random between min and max, never under the per-minute limit', async () => {
+  const { store, sender, sleeps } = setup({ n: 3, campaign: { per_minute_limit: 2, min_gap_seconds: 20, max_gap_seconds: 60 } });
+  await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  assert.deepEqual(sleeps, [40_000, 40_000, 40_000]); // random() = 0.5 → 20 + 0.5 × 40 s
+  const fast = setup({ n: 2, campaign: { per_minute_limit: 2, min_gap_seconds: 0, max_gap_seconds: 5 } });
+  await (await fast.sender.startCampaign('org1', fast.store.campaigns.c1)).done;
+  assert.ok(fast.sleeps.every(ms => ms >= 30_000), 'at most 2 a minute');
+});
+
+test('the daily limit stops sending, then the campaign waits until 24 h after the first send', async () => {
+  const { store, mailer, sender, clock } = setup({ n: 5, campaign: { daily_limit: 2, min_gap_seconds: 30, max_gap_seconds: 30, per_minute_limit: 60 } });
+  const start = clock.t;
+  const out = await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  assert.equal(mailer.sent.length, 2);
+  assert.equal(store.campaigns.c1.status, 'waiting');
+  assert.equal(out.nextSendAt, new Date(start + 86_400_000).toISOString());
+  assert.equal(store.campaigns.c1.next_send_at, out.nextSendAt);
+  assert.equal(store.campaigns.c1.sent_count, 2);
+});
+
+test('the scheduler continues a waiting campaign the next day, and finishes it', async () => {
+  const { createScheduler } = require('../lib/scheduler');
+  const { store, mailer, sender, clock } = setup({ n: 3, campaign: { daily_limit: 2 } });
+  await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  const scheduler = createScheduler({ store, sender, config: baseConfig, log: { error() {} }, now: () => new Date(clock.t) });
+  assert.deepEqual(await scheduler.tick(), [], 'not due yet');
+  clock.t = Date.parse(store.campaigns.c1.next_send_at);
+  assert.deepEqual(await scheduler.tick(), ['c1']);
+  for (let i = 0; i < 50 && store.campaigns.c1.status === 'sending'; i++) await new Promise(r => setImmediate(r));
+  assert.equal(mailer.sent.length, 3);
+  assert.equal(store.campaigns.c1.status, 'sent');
+});
+
+test('day 2 keeps the same pace: never more than the daily limit in any 24 hours', async () => {
+  const DAY = 86_400_000;
+  const { store, mailer, sender, clock } = setup({ n: 7, campaign: { daily_limit: 3, per_minute_limit: 60, min_gap_seconds: 30, max_gap_seconds: 30 } });
+  const t0 = clock.t;
+  await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  assert.equal(mailer.sent.length, 3);
+  clock.t = Date.parse(store.campaigns.c1.next_send_at);
+  assert.equal(clock.t, t0 + DAY, 'resumes exactly 24 h after the first send');
+  const out = await (await sender.continueCampaign('org1', store.campaigns.c1)).done;
+  assert.equal(mailer.sent.length, 6, 'a full day 2 in one run (waits for each slot instead of exiting)');
+  assert.equal(out.waiting, true);
+  const times = store.events.filter(e => e.type === 'send').map(e => Date.parse(e.created_at));
+  for (const t of times) assert.ok(times.filter(x => x > t - DAY && x <= t).length <= 3, 'rolling 24 h window respected');
+});
+
+test('the scheduler pauses a waiting campaign instead of continuing if a check now fails', async () => {
+  const { createScheduler } = require('../lib/scheduler');
+  const { store, mailer, sender, clock } = setup({ n: 3, campaign: { daily_limit: 1 } });
+  await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  store.domains = new Set(); // domain lost its verification overnight
+  clock.t += 86_400_000;
+  const scheduler = createScheduler({ store, sender, config: baseConfig, log: { error() {} }, now: () => new Date(clock.t) });
+  await scheduler.tick();
+  assert.equal(store.campaigns.c1.status, 'paused');
+  assert.match(store.campaigns.c1.last_error, /not a verified sending domain/);
+  assert.equal(mailer.sent.length, 1);
+});
+
+test('a restart pauses campaigns left "sending" for a person to resume', async () => {
+  const { createScheduler } = require('../lib/scheduler');
+  const { store, sender } = setup();
+  store.campaigns.c1.status = 'sending';
+  await createScheduler({ store, sender, config: baseConfig, log: { error() {} } }).recover();
+  assert.equal(store.campaigns.c1.status, 'paused');
+  assert.match(store.campaigns.c1.last_error, /restarted/);
+});
+
+test('pausing mid-send stops before the next email; resume sends only the rest', async () => {
+  const { store, mailer, sender } = setup({ n: 5, onSleep: async (st, n) => { if (n === 2) await st.pauseCampaign('org1', 'c1', 'Paused by me'); } });
+  const out = await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  assert.deepEqual(out, { stopped: true });
+  assert.equal(mailer.sent.length, 2);
+  assert.equal(store.campaigns.c1.status, 'paused');
+  assert.equal(store.campaigns.c1.last_error, 'Paused by me');
+
+  await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  assert.equal(mailer.sent.length, 5);
+  assert.equal(new Set(mailer.sent.map(m => m.to)).size, 5);
+  assert.equal(store.campaigns.c1.status, 'sent');
+});
+
+test('cancelling mid-send stops for good and marks the rest cancelled', async () => {
+  const { store, mailer, sender } = setup({ n: 4, onSleep: async (st, n) => { if (n === 1) await st.cancelCampaign('org1', 'c1'); } });
+  await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  assert.equal(mailer.sent.length, 1);
+  assert.equal(store.campaigns.c1.status, 'cancelled');
+  assert.deepEqual(store.recipients.map(r => r.status), ['sent', 'cancelled', 'cancelled', 'cancelled']);
+  assert.equal((await sender.startCampaign('org1', store.campaigns.c1)).status, 400);
+});
+
+test('an old loop that wakes after pause + resume does not keep sending alongside the new one', async () => {
+  let resumed = null;
+  const { store, mailer, sender } = setup({
+    n: 4,
+    onSleep: async (st, n) => {
+      if (n === 1) {
+        await st.pauseCampaign('org1', 'c1', 'x');
+        resumed = await sender.startCampaign('org1', st.campaigns.c1); // new loop takes over
+      }
+    },
+  });
+  const first = await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  await resumed.done;
+  assert.deepEqual(first, { stopped: true });
+  assert.equal(mailer.sent.length, 4);
+  assert.equal(new Set(mailer.sent.map(m => m.to)).size, 4, 'nobody got two copies');
+});
+
+test('a soft-bounced recipient is retried with the same step when the retry is due', async () => {
+  const { store, mailer, sender, clock } = setup({ n: 1 });
+  Object.assign(store.recipients[0], { status: 'soft_bounced', step: 1, soft_bounce_count: 1, next_attempt_at: new Date(clock.t + 3600_000).toISOString() });
+  store.campaigns.c1.status = 'paused';
+  const out = await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  assert.equal(mailer.sent.length, 0, 'not due yet');
+  assert.equal(out.waiting, true);
+  clock.t += 3600_000;
+  store.campaigns.c1.status = 'paused';
+  await (await sender.startCampaign('org1', store.campaigns.c1)).done;
+  assert.equal(mailer.sent.length, 1);
+  assert.equal(store.recipients[0].status, 'sent');
+  assert.equal(store.recipients[0].next_attempt_at, null);
 });
 
 test('subdomains of a verified domain are allowed', () => {

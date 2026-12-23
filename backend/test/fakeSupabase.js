@@ -12,6 +12,7 @@ function fakeDb(tables) {
       delete() { op = 'delete'; return q; },
       eq(k, v) { filters.push(r => r[k] === v); return q; },
       in(k, vs) { filters.push(r => vs.includes(r[k])); return q; },
+      neq(k, v) { filters.push(r => r[k] !== v); return q; },
       order() { return q; },
       range(a, b) { slice = [a, b + 1]; return q; },
       single() { single = 'single'; return q; },

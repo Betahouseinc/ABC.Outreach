@@ -62,7 +62,7 @@ test('sendingStatus uses live limits; a customer keeps its saved ones if they ca
 
 function setup(status, n = 5) {
   const store = fakeStore({ recipients: Array.from({ length: n }, (_, i) => ({ id: `r${i}`, campaign_id: 'c1', email: `u${i}@test.com` })), suppressed: ['u0@test.com'] });
-  store.campaigns.c1 = { id: 'c1', status: 'draft', subject: 'Hi', from_name: 'A', from_email: 'news@example.com', html_body: '<p>Hi</p>' };
+  store.campaigns.c1 = { id: 'c1', status: 'draft', subject: 'Hi', from_name: 'A', from_email: 'news@example.com', html_body: '<p>Hi</p>', recipient_reason: 'You signed up.' };
   const mailer = fakeMailer();
   const s = createSender({ store, mailer, config: baseConfig, accounts: { sendingStatus: async () => status }, sleep: async () => {}, log: { error() {} } });
   return { store, mailer, s, c: store.campaigns.c1 };
@@ -83,7 +83,7 @@ test('a campaign bigger than what is left starts with a warning; one that fits h
   const big = setup({ house: true, dailyLimit: 200, remaining: 3 });
   const report = await big.s.testRun('org1', big.c);
   assert.equal(report.ok, true);
-  assert.ok(report.warnings.some(w => /about 3 more emails.*has 4 to send/.test(w)));
+  assert.ok(report.warnings.some(w => /about 3 more emails.*try to send 4 in that time/.test(w)));
   const out = await big.s.startCampaign('org1', big.c);
   assert.equal(out.status, 200);
   assert.match(out.warning, /about 3 more emails/);
@@ -91,6 +91,20 @@ test('a campaign bigger than what is left starts with a warning; one that fits h
 
   const fits = setup({ house: true, dailyLimit: 200, remaining: 4 });
   assert.deepEqual((await fits.s.testRun('org1', fits.c)).warnings, []); // 5 pending, 1 of them suppressed
+
+  // Its own daily limit keeps a long list within what SES has left, so there's nothing to warn about.
+  const drip = setup({ house: true, dailyLimit: 200, remaining: 3 }, 20);
+  drip.c.daily_limit = 2;
+  assert.deepEqual((await drip.s.testRun('org1', drip.c)).warnings, []);
+});
+
+test('a waiting campaign does not continue once SES has no quota left: it pauses and says why', async () => {
+  const { s, c, mailer } = setup({ house: true, dailyLimit: 200, remaining: 0 });
+  c.status = 'waiting';
+  assert.equal((await s.continueCampaign('org1', c)).paused, true);
+  assert.equal(c.status, 'paused');
+  assert.match(c.last_error, /limit of 200 emails/);
+  assert.equal(mailer.sent.length, 0);
 });
 
 test('unreadable limits warn but do not block, and our own rate is capped at what SES allows', async () => {
