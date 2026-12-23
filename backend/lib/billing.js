@@ -278,6 +278,23 @@ function createBilling({ db, config, razorpay = null, now = () => Date.now(), lo
     return settled;
   }
 
+  // The last paid month of each company that hasn't arranged the next one and will have to stop sending within a week.
+  async function endingSoon() {
+    if (!enforced) return [];
+    const { data, error } = await db.from('billing_orders').select('*').eq('status', 'paid').eq('test_mode', testMode)
+      .gt('period_end', new Date(now()).toISOString()).lte('period_end', new Date(now() + PAY_EARLY_DAYS * DAY_MS).toISOString());
+    if (error) throw new Error(error.message);
+    const out = [];
+    for (const o of data) {
+      if (isHouse(o.org_id)) continue;
+      await checkOpenOrders(o.org_id).catch(err => log.error(`[exo-mail] could not check the orders for company ${o.org_id}: ${err.message}`));
+      const row = await getRow(o.org_id);
+      if (row.comped || RUNNING.includes(row.status) || Date.parse(row.paid_until) !== Date.parse(o.period_end)) continue;
+      out.push(o);
+    }
+    return out;
+  }
+
   // The payment window finished. The order must be this company's own, and the signature must be Razorpay's.
   async function confirmOrder(orgId, { orderId, paymentId, signature }) {
     if (![orderId, paymentId, signature].every(v => v && typeof v === 'string')) throw userError('Some payment details are missing.');
@@ -403,7 +420,7 @@ function createBilling({ db, config, razorpay = null, now = () => Date.now(), lo
     return { billing_enabled: true, billing_required: enforced, plan_active: paid };
   }
 
-  return { configured, enforced, testMode, oneTime, view, startOrder, confirmOrder, startCheckout, confirmCheckout, cancel, handleWebhook, sendError, domainLimit, rememberChoice, summary };
+  return { configured, enforced, testMode, oneTime, view, startOrder, confirmOrder, startCheckout, confirmCheckout, cancel, handleWebhook, endingSoon, sendError, domainLimit, rememberChoice, summary };
 }
 
 module.exports = { createBilling };

@@ -139,8 +139,9 @@ Without the settings below there is no billing: the Billing page is hidden and n
    without a paid plan can't send campaigns, and campaigns already waiting pause. Plans bought with test keys stop counting.
 
 **Without Razorpay Subscriptions** (`/plans` answers 401 until Razorpay switches it on): skip step 2 and set `RAZORPAY_ONE_TIME=INR`
-(or `INR,USD` once international cards are approved). Customers then pay for one month at a time, and nothing renews by itself; the app
-doesn't send renewal reminders. Set `RAZORPAY_PLANS` later and subscriptions take over, starting after any month already paid.
+(or `INR,USD` once international cards are approved). Customers then pay for one month at a time, and nothing renews by itself. Once
+`BILLING_REQUIRED=true`, a company's admins get an email 7 days before a paid month ends and again on the last day, from `SIGNUP_FROM_EMAIL`
+(migration 013). Set `RAZORPAY_PLANS` later and subscriptions take over, starting after any month already paid.
 Refunding a one-time payment in Razorpay doesn't end the month here: delete its `billing_orders` row for that.
 
 Our own companies (`HOUSE_ORG_IDS`) never need a plan. To let a customer send free:

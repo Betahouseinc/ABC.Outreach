@@ -16,6 +16,8 @@ function fakeDb(tables) {
       neq(k, v) { filters.push(r => r[k] !== v); return q; },
       not(k, op, v) { if (op !== 'is') throw new Error(`fakeDb: not(${op}) isn't supported`); filters.push(r => (r[k] ?? null) !== v); return q; },
       gt(k, v) { filters.push(r => r[k] > v); return q; },
+      lte(k, v) { filters.push(r => r[k] <= v); return q; },
+      is(k, v) { filters.push(r => (r[k] ?? null) === v); return q; },
       order(k) { sort = k; return q; },
       limit(n) { max = Math.min(n, 1000); return q; },
       range(a, b) { slice = [a, b + 1]; return q; },
