@@ -60,6 +60,8 @@ if (require.main === module) {
   // Pauses campaigns a restart left on "sending", then continues campaigns waiting on their daily limit,
   // soft-bounce retries or approved follow-ups.
   require('./lib/scheduler').createScheduler({ store: require('./lib/store'), sender: sendRoutes.sender, config }).start();
+  // Emails admins before a month they paid for ends (only when plans are required and paid one month at a time).
+  require('./lib/reminders').createReminders({ db: require('./db'), billing, mailer: require('./lib/mailer'), config }).start();
 }
 
 module.exports = app;
