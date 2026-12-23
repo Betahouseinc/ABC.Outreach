@@ -12,7 +12,7 @@ with bounce/complaint handling over SNS, a suppression list, one-click unsubscri
 
 ## 1. Database
 
-Run the migrations in order in Supabase → SQL Editor (each is idempotent): `005` … `011`.
+Run the migrations in order in Supabase → SQL Editor (each is idempotent): `005` … `012`.
 `011_cold_email_safety.sql` adds throttling, pause/cancel, soft-bounce retries and follow-up steps; the backend
 from this version needs it. Then check RLS (every row must be `true`):
 
@@ -124,6 +124,25 @@ is [docs/domain-setup.md](docs/domain-setup.md).
 ## 4. Frontend (Vercel)
 
 Env: `VITE_API_URL=https://exomail.exommerce.online`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
+
+## Billing (Razorpay Subscriptions)
+
+Without the settings below there is no billing: the Billing page is hidden and nobody needs a plan.
+
+1. Razorpay Dashboard, **Test mode** → Account & Settings → API keys: put `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in `/opt/exomail/.env`.
+2. From `/opt/exomail/app/backend`, run `node scripts/create-razorpay-plans.js` with those settings loaded and put the
+   `RAZORPAY_PLANS=` line it prints in `.env`. Use `… INR` for rupees only, before Razorpay has approved international cards.
+3. Razorpay → Webhooks: URL `https://exomail.exommerce.online/webhooks/razorpay`, a new random secret (also `RAZORPAY_WEBHOOK_SECRET`),
+   and every `subscription.*` event.
+4. Restart, then pay for a plan from a customer company with one of Razorpay's test cards.
+5. Going live: repeat 1–3 in **Live mode** (new keys, plans and webhook), then set `BILLING_REQUIRED=true`. From then on a company
+   without a paid plan can't send campaigns, and campaigns already waiting pause. Plans bought with test keys stop counting.
+
+Our own companies (`HOUSE_ORG_IDS`) never need a plan. To let a customer send free:
+`INSERT INTO org_billing (org_id, comped) VALUES ('<company id>', true) ON CONFLICT (org_id) DO UPDATE SET comped = true;`
+
+Changing a customer's plan: update the subscription in the Razorpay Dashboard; the app follows. Prices live in
+`backend/lib/plans.js` and on the pricing page. Razorpay plans can't be edited, so a new price needs a new plan (step 2).
 
 ## 5. Smoke test
 

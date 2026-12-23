@@ -7,6 +7,7 @@ const mailer = require('../lib/mailer');
 const { requireAdmin, isAdminUser } = require('../adminMiddleware');
 const { EMAIL_RE } = require('../lib/csv');
 const accounts = require('../lib/awsAccounts');
+const billing = require('../billing');
 const { recordsFor, checkRecords } = require('../lib/domainRecords');
 
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -28,6 +29,7 @@ router.get('/', async (req, res) => {
     send_rate_per_sec: connected && conn && conn.max_send_rate ? Math.min(config.sendRatePerSec, Number(conn.max_send_rate)) : config.sendRatePerSec,
     aws_house: house,
     aws_connected: !!connected,
+    ...await billing.summary(req.orgId),
   });
 });
 
@@ -106,6 +108,16 @@ router.get('/domains', async (req, res) => {
 router.post('/domains', requireAdmin, async (req, res) => {
   const domain = String(req.body.domain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   if (!DOMAIN_RE.test(domain)) return res.status(400).json({ error: 'Enter a domain like example.com' });
+  try {
+    const limit = await billing.domainLimit(req.orgId);
+    if (limit !== null) {
+      const { count, error } = await db.from('sender_domains').select('id', { count: 'exact', head: true }).eq('org_id', req.orgId);
+      if (error) throw new Error(error.message);
+      if (count >= limit) return res.status(400).json({ error: `Your plan covers ${limit} sending domain${limit === 1 ? '' : 's'}. Remove one, or choose a bigger plan in Billing.` });
+    }
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
   const { data, error } = await db.from('sender_domains').insert({ org_id: req.orgId, domain, status: 'pending' }).select().single();
   if (error) return res.status(400).json({ error: /duplicate|unique/i.test(error.message) ? 'That domain has already been added' : error.message });
   res.json(data);

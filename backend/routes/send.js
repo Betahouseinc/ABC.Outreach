@@ -6,7 +6,7 @@ const mailer = require('../lib/mailer');
 const { createSender } = require('../lib/sender');
 const { EMAIL_RE } = require('../lib/csv');
 
-const sender = createSender({ store, mailer, config, accounts: require('../lib/awsAccounts') });
+const sender = createSender({ store, mailer, config, accounts: require('../lib/awsAccounts'), billing: require('../billing') });
 router.sender = sender; // the scheduler in server.js uses the same sender
 
 async function loadCampaign(req, res) {

@@ -41,8 +41,9 @@ function verifyClick(secret, campaignId, recipientId, url, sig) {
 }
 
 // Sign-up confirmation token: proves the person controls the email address. Expires (exp, ms epoch).
-function signSignup(secret, { email, company, exp }) {
-  const body = Buffer.from(JSON.stringify({ e: email.toLowerCase(), n: company, x: exp })).toString('base64url');
+// plan (optional): the one picked on the pricing page.
+function signSignup(secret, { email, company, plan, exp }) {
+  const body = Buffer.from(JSON.stringify({ e: email.toLowerCase(), n: company, p: plan || undefined, x: exp })).toString('base64url');
   return `${body}.${hmac(secret, `s.${body}`)}`;
 }
 
@@ -53,7 +54,7 @@ function verifySignup(secret, token, now = Date.now()) {
   try {
     const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     if (!p.e || !p.n || !(p.x > now)) return null;
-    return { email: p.e, company: p.n };
+    return { email: p.e, company: p.n, ...(p.p ? { plan: p.p } : {}) };
   } catch (_) {
     return null;
   }

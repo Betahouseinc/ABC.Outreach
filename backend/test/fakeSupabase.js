@@ -9,6 +9,7 @@ function fakeDb(tables) {
       select(cols, opts = {}) { if (op === 'select') head = !!opts.head; else wantRows = true; return q; },
       insert(v) { op = 'insert'; payload = Array.isArray(v) ? v : [v]; return q; },
       update(v) { op = 'update'; payload = v; return q; },
+      upsert(v, { onConflict }) { op = 'upsert'; payload = v; single = 'maybe'; filters = [r => r[onConflict] === v[onConflict]]; return q; },
       delete() { op = 'delete'; return q; },
       eq(k, v) { filters.push(r => r[k] === v); return q; },
       in(k, vs) { filters.push(r => vs.includes(r[k])); return q; },
@@ -37,6 +38,11 @@ function fakeDb(tables) {
             out = rows.filter(match);
             out.forEach(r => Object.assign(r, payload, name === 'templates' ? { updated_at: new Date(Date.now() + 1000).toISOString() } : {}));
             out = out.map(r => ({ ...r }));
+          }
+          if (op === 'upsert') {
+            const hit = rows.find(match);
+            if (hit) Object.assign(hit, payload); else rows.push({ ...payload });
+            out = [{ ...rows.find(match) }];
           }
           if (op === 'delete') {
             out = rows.filter(match);

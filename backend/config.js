@@ -1,5 +1,6 @@
 // Central runtime config. Every env var the backend reads lives here.
 const crypto = require('crypto');
+const { parsePlanIds } = require('./lib/plans');
 
 const DRY_RUN = process.env.EMAIL_DRY_RUN !== 'false'; // safe by default
 
@@ -33,4 +34,13 @@ module.exports = {
   signupFromEmail: process.env.SIGNUP_FROM_EMAIL || '',
   // Public S3 URL of deploy/exomail-ses-setup.yaml, for the one-click "Launch stack" link.
   cfnTemplateUrl: process.env.CFN_TEMPLATE_URL || '',
+  // Billing. The Billing page appears once the keys and plans are set; companies need a paid plan to send
+  // only when BILLING_REQUIRED is exactly "true".
+  razorpay: {
+    keyId: process.env.RAZORPAY_KEY_ID || '',
+    keySecret: process.env.RAZORPAY_KEY_SECRET || '',
+    webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
+    planIds: parsePlanIds(process.env.RAZORPAY_PLANS),
+  },
+  billingRequired: process.env.BILLING_REQUIRED === 'true',
 };

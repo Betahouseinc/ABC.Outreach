@@ -8,6 +8,8 @@ const mailer = require('../lib/mailer');
 const { EMAIL_RE } = require('../lib/csv');
 const { escapeHtml } = require('../lib/render');
 const { signSignup, verifySignup } = require('../lib/tokens');
+const { isPlan } = require('../lib/plans');
+const billing = require('../billing');
 
 const LINK_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -27,7 +29,7 @@ router.post('/start', async (req, res) => {
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Enter a valid email address' });
   if (!company) return res.status(400).json({ error: 'Enter your company name' });
 
-  const token = signSignup(config.appSecret, { email, company, exp: Date.now() + LINK_TTL_MS });
+  const token = signSignup(config.appSecret, { email, company, plan: isPlan(req.body.plan) ? req.body.plan : undefined, exp: Date.now() + LINK_TTL_MS });
   const link = `${config.frontendUrls[0]}/signup?token=${encodeURIComponent(token)}`;
   try {
     await mailer.send({
@@ -77,6 +79,7 @@ router.post('/complete', async (req, res) => {
 
     const p = await db.from('profiles').insert({ id: userId, org_id: org.id, role: 'admin' });
     if (p.error) throw p.error;
+    await billing.rememberChoice(org.id, t.plan);
     res.json({ ok: true, email: t.email });
   } catch (err) {
     console.error('[exo-mail] sign-up failed:', err.message);

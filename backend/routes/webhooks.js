@@ -1,4 +1,4 @@
-// PUBLIC SNS endpoint for SES events (bounce, complaint, delivery, reject, rendering failure).
+// PUBLIC webhooks: SES events through SNS (bounce, complaint, delivery, reject, rendering failure), and Razorpay subscriptions.
 const express = require('express');
 const router = express.Router();
 const config = require('../config');
@@ -6,6 +6,7 @@ const store = require('../lib/store');
 const sns = require('../lib/sns');
 const { handleSesEvent } = require('../lib/sesEvents');
 const accounts = require('../lib/awsAccounts');
+const billing = require('../billing');
 
 // SNS posts JSON with Content-Type text/plain, so read the raw body.
 // Accepts our own topic and each connected customer's topic; events are scoped to the topic's company.
@@ -38,6 +39,19 @@ router.post('/ses', express.text({ type: '*/*', limit: '256kb' }), async (req, r
   } catch (err) {
     // A 5xx makes SNS retry later.
     console.error('[exo-mail] SES webhook error:', err.message);
+    res.status(500).send('Error');
+  }
+});
+
+// The signature covers the exact bytes sent, so the body must stay raw.
+router.post('/razorpay', express.raw({ type: '*/*', limit: '256kb' }), async (req, res) => {
+  try {
+    const ok = Buffer.isBuffer(req.body) && await billing.handleWebhook(req.body, req.get('X-Razorpay-Signature'));
+    if (!ok) return res.status(403).send('Bad signature');
+    res.send('OK');
+  } catch (err) {
+    // A 5xx makes Razorpay retry later.
+    console.error('[exo-mail] Razorpay webhook error:', err.message);
     res.status(500).send('Error');
   }
 });

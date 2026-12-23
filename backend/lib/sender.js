@@ -47,7 +47,8 @@ function quotaWarning(remaining, campaign, pending) {
 }
 
 // accounts (optional): lib/awsAccounts — per-company SES connection status. Without it, every company is "house".
-function createSender({ store, mailer, config, accounts = null, sleep = ms => new Promise(r => setTimeout(r, ms)), log = console, now = () => Date.now(), random = Math.random }) {
+// billing (optional): lib/billing — says if a company's plan doesn't cover sending. Without it, nobody needs a plan.
+function createSender({ store, mailer, config, accounts = null, billing = null, sleep = ms => new Promise(r => setTimeout(r, ms)), log = console, now = () => Date.now(), random = Math.random }) {
 
   // Everything that must be true before real mail goes out. Errors block a real send; warnings don't.
   async function preflight(orgId, campaign) {
@@ -67,6 +68,8 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
     else if (acct.remaining === 0) errors.push(`The Amazon SES limit of ${acct.dailyLimit.toLocaleString('en-US')} emails in 24 hours has been reached. Try again later: it frees up as earlier sends pass 24 hours.`);
     if (acct.underReview) warnings.push('Amazon SES has this account under review because of bounces or complaints. Sending more to a poor list can get it paused.');
     if (acct.limitsUnknown) warnings.push("Couldn't read the Amazon SES limits, so this campaign wasn't checked against the daily quota.");
+    const planError = billing ? await billing.sendError(orgId) : null;
+    if (planError) errors.push(planError);
     const rate = Math.min(config.sendRatePerSec, acct.maxSendRate || Infinity);
 
     const domain = domainOf(campaign.from_email);
@@ -91,7 +94,7 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
 
     if (!config.appSecretIsSet) (config.dryRun ? warnings : errors).push('APP_SECRET is not set on the server, so unsubscribe links would stop working after a restart.');
     if (config.dryRun) warnings.push('Test mode is on: nothing will actually be sent.');
-    return { errors, warnings, org, businessAddress, sample, rate, steps, remaining: acct.remaining };
+    return { errors, planError, warnings, org, businessAddress, sample, rate, steps, remaining: acct.remaining };
   }
 
   // How long the first email takes to reach everyone at this campaign's limits.
@@ -156,7 +159,8 @@ function createSender({ store, mailer, config, accounts = null, sleep = ms => ne
   // stepNo: which email of the sequence to test (1 = the campaign itself).
   async function sendTest(orgId, campaign, emails, stepNo = 1) {
     const pf = await preflight(orgId, campaign);
-    if (!config.dryRun && pf.errors.length) return { ok: false, errors: pf.errors };
+    const errors = pf.errors.filter(e => e !== pf.planError); // test emails are free: only campaigns need a plan
+    if (!config.dryRun && errors.length) return { ok: false, errors };
     let content;
     try { content = contentFor(campaign, stepNo, new Map(pf.steps.map(st => [st.step_no, st]))); } catch (err) { return { ok: false, errors: [err.message] }; }
     const suppressed = await store.suppressedSet(orgId, emails);
